@@ -1,0 +1,359 @@
+package service;
+
+import model.DeliveryItem;
+import model.RoutePoint;
+import model.RouteSheet;
+import org.apache.poi.ss.usermodel.*;
+import org.apache.poi.ss.util.CellRangeAddress;
+import org.apache.poi.ss.util.RegionUtil;
+import org.apache.poi.xssf.usermodel.XSSFRichTextString;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public class RouteMergerService {
+
+    private static final String FONT_NAME = "Arial";
+
+    public void mergeAndSave(List<RouteSheet> sheets, List<File> sourceFiles, File outputFile) throws Exception {
+        if (sheets == null || sheets.isEmpty()) return;
+
+        RouteSheet firstSheet = sheets.get(0);
+        StringBuilder titleBuilder = new StringBuilder(firstSheet.getTitle().trim());
+        for (int i = 1; i < sheets.size(); i++) {
+            String extraTitle = sheets.get(i).getTitle().replace("Маршрутный лист", "").trim();
+            if (!extraTitle.isEmpty()) {
+                titleBuilder.append(", ").append(extraTitle);
+            }
+        }
+        String mergedTitle = titleBuilder.toString();
+
+        Map<String, RoutePoint> groupedPoints = new LinkedHashMap<>();
+        for (RouteSheet s : sheets) {
+            addPointsToMap(groupedPoints, s.getPoints());
+        }
+
+        try (Workbook workbook = new XSSFWorkbook()) {
+            Sheet sheet = workbook.createSheet("Маршрутный лист");
+            sheet.getPrintSetup().setLandscape(true);
+            sheet.setFitToPage(true);
+            sheet.getPrintSetup().setFitWidth((short) 1);
+
+            sheet.setMargin(Sheet.LeftMargin, 0.3);
+            sheet.setMargin(Sheet.RightMargin, 0.3);
+            sheet.setMargin(Sheet.TopMargin, 0.3);
+            sheet.setMargin(Sheet.BottomMargin, 0.3);
+
+            int barcodeCount = (sourceFiles != null) ? sourceFiles.size() : 0;
+            for (int i = 0; i < barcodeCount; i++) {
+                copyBarcodeFromSource(sourceFiles.get(i), workbook, sheet, i * 4);
+            }
+
+            CellStyle titleStyle = createStyle(workbook, 14, true, HorizontalAlignment.LEFT, false, false);
+            CellStyle metaLabelStyle = createStyle(workbook, 9, false, HorizontalAlignment.LEFT, false, false);
+            CellStyle metaValueStyle = createStyle(workbook, 9, true, HorizontalAlignment.LEFT, false, false);
+
+            CellStyle planLabelBorderStyle = createStyle(workbook, 9, false, HorizontalAlignment.LEFT, true, false);
+            CellStyle planHeaderStyle = createStyle(workbook, 9, false, HorizontalAlignment.CENTER, true, false);
+            CellStyle planTimeStyle = createStyle(workbook, 9, true, HorizontalAlignment.CENTER, true, false);
+
+            CellStyle headerStyle = createStyle(workbook, 9, true, HorizontalAlignment.CENTER, true, true);
+            CellStyle cellLeftStyle = createStyle(workbook, 8, false, HorizontalAlignment.LEFT, true, true);
+            CellStyle cellCenterStyle = createStyle(workbook, 8, false, HorizontalAlignment.CENTER, true, true);
+
+            Font regularOrderFont = workbook.createFont();
+            regularOrderFont.setFontName(FONT_NAME);
+            regularOrderFont.setFontHeightInPoints((short) 8);
+            regularOrderFont.setBold(false);
+
+            Font boldOrderFont = workbook.createFont();
+            boldOrderFont.setFontName(FONT_NAME);
+            boldOrderFont.setFontHeightInPoints((short) 9);
+            boldOrderFont.setBold(true);
+
+            CellStyle amountStyle = createStyle(workbook, 8, false, HorizontalAlignment.RIGHT, true, true);
+            amountStyle.setDataFormat(workbook.createDataFormat().getFormat("#,##0.00"));
+
+            CellStyle multiAmountStyle = createStyle(workbook, 8, false, HorizontalAlignment.RIGHT, true, true);
+            multiAmountStyle.setDataFormat(workbook.createDataFormat().getFormat("@"));
+
+            CellStyle totalLabelStyle = createStyle(workbook, 9, true, HorizontalAlignment.RIGHT, false, false);
+            CellStyle totalValueStyle = createStyle(workbook, 9, true, HorizontalAlignment.RIGHT, true, false);
+            totalValueStyle.setBorderTop(BorderStyle.MEDIUM);
+            totalValueStyle.setBorderBottom(BorderStyle.MEDIUM);
+            totalValueStyle.setBorderLeft(BorderStyle.MEDIUM);
+            totalValueStyle.setBorderRight(BorderStyle.MEDIUM);
+            totalValueStyle.setDataFormat(workbook.createDataFormat().getFormat("#,##0.00"));
+
+            int topEmptyRows = Math.max(7, barcodeCount * 4 - 1);
+            for (int i = 0; i < topEmptyRows; i++) {
+                Row r = sheet.createRow(i);
+                r.setHeightInPoints((i % 4 == 3) ? 14 : 17);
+            }
+
+            int titleRowIdx = topEmptyRows;
+            Row titleRow = sheet.createRow(titleRowIdx);
+            titleRow.setHeightInPoints(24);
+            Cell titleCell = titleRow.createCell(0);
+            titleCell.setCellValue(mergedTitle);
+            titleCell.setCellStyle(titleStyle);
+            CellRangeAddress titleRegion = new CellRangeAddress(titleRowIdx, titleRowIdx, 0, 8);
+            sheet.addMergedRegion(titleRegion);
+            RegionUtil.setBorderBottom(BorderStyle.MEDIUM, titleRegion, sheet);
+
+            sheet.createRow(titleRowIdx + 1).setHeightInPoints(6);
+
+            Row rMeta1 = sheet.createRow(titleRowIdx + 2);
+            rMeta1.setHeightInPoints(15);
+            setCell(rMeta1, 0, "Транспорт:", metaLabelStyle);
+            sheet.addMergedRegion(new CellRangeAddress(titleRowIdx + 2, titleRowIdx + 2, 0, 1));
+            setCell(rMeta1, 2, firstSheet.getTransport(), metaValueStyle);
+            setCell(rMeta1, 3, "Приоритет:", metaLabelStyle);
+            setCell(rMeta1, 4, "Средний", metaValueStyle);
+            setCell(rMeta1, 7, "План", planHeaderStyle);
+            setCell(rMeta1, 8, "Факт", planHeaderStyle);
+
+            Row rMeta2 = sheet.createRow(titleRowIdx + 3);
+            rMeta2.setHeightInPoints(15);
+            setCell(rMeta2, 0, "Водитель:", metaLabelStyle);
+            sheet.addMergedRegion(new CellRangeAddress(titleRowIdx + 3, titleRowIdx + 3, 0, 1));
+            setCell(rMeta2, 2, firstSheet.getDriver(), metaValueStyle);
+            setCell(rMeta2, 3, "Экспедитор:", metaLabelStyle);
+            setCell(rMeta2, 6, "Начало рейса:", planLabelBorderStyle);
+            setCell(rMeta2, 7, firstSheet.getStartTime(), planTimeStyle);
+            setCell(rMeta2, 8, firstSheet.getStartTime(), planTimeStyle);
+
+            Row rMeta3 = sheet.createRow(titleRowIdx + 4);
+            rMeta3.setHeightInPoints(15);
+            setCell(rMeta3, 0, "Склады погрузки:", metaLabelStyle);
+            sheet.addMergedRegion(new CellRangeAddress(titleRowIdx + 4, titleRowIdx + 4, 0, 1));
+            setCell(rMeta3, 2, sheets.size() > 1 ? "Основной, Розница" : "Основной", metaValueStyle);
+            setCell(rMeta3, 6, "Окончание рейса:", planLabelBorderStyle);
+            setCell(rMeta3, 7, firstSheet.getEndTime(), planTimeStyle);
+            setCell(rMeta3, 8, firstSheet.getEndTime(), planTimeStyle);
+
+            sheet.createRow(titleRowIdx + 5).setHeightInPoints(8);
+
+            int tableStartRow = titleRowIdx + 6;
+            int excelHeaderRowNum = tableStartRow + 1;
+            sheet.setRepeatingRows(CellRangeAddress.valueOf(excelHeaderRowNum + ":" + excelHeaderRowNum));
+
+            Row headerRow = sheet.createRow(tableStartRow);
+            headerRow.setHeightInPoints(24);
+            String[] headers = {
+                    "№", "Адрес", "Дополнительная информация", "Получатель",
+                    "Менеджер", "Прим", "Распоряжения", "Согл-ие", "Сумма"
+            };
+            for (int i = 0; i < headers.length; i++) {
+                setCell(headerRow, i, headers[i], headerStyle);
+            }
+            int currentRowIdx = tableStartRow + 1;
+            int pointNumber = 1;
+
+            for (RoutePoint point : groupedPoints.values()) {
+                List<DeliveryItem> items = point.getItems();
+                if (items.isEmpty()) continue;
+
+                int firstItemRow = currentRowIdx;
+
+                for (int i = 0; i < items.size(); i++) {
+                    DeliveryItem item = items.get(i);
+                    Row row = sheet.createRow(currentRowIdx);
+
+                    Cell c0 = row.createCell(0);
+                    Cell c1 = row.createCell(1);
+                    if (i == 0) {
+                        c0.setCellValue(pointNumber);
+                        c1.setCellValue(point.getAddress());
+                    }
+                    c0.setCellStyle(cellCenterStyle);
+                    c1.setCellStyle(cellLeftStyle);
+
+                    setCell(row, 2, item.getAdditionalInfo(), cellLeftStyle);
+                    setCell(row, 3, item.getRecipient(), cellLeftStyle);
+                    setCell(row, 4, item.getManager(), cellLeftStyle);
+                    setCell(row, 5, item.getNote(), cellLeftStyle);
+
+                    setOrderCellWithBoldNumber(row, 6, item.getOrderNumber(), cellLeftStyle, regularOrderFont, boldOrderFont);
+
+                    setCell(row, 7, item.getAgreement(), cellCenterStyle);
+
+                    Cell c8 = row.createCell(8);
+                    if (item.getDisplayAmount() != null && !item.getDisplayAmount().isEmpty()) {
+                        c8.setCellValue(item.getDisplayAmount());
+                        c8.setCellStyle(multiAmountStyle);
+                    } else if (item.getAmount() > 0) {
+                        c8.setCellValue(item.getAmount());
+                        c8.setCellStyle(amountStyle);
+                    } else {
+                        c8.setCellStyle(amountStyle);
+                    }
+
+                    row.setHeightInPoints(calculateRowHeight(point.getAddress(), item));
+                    currentRowIdx++;
+                }
+
+                int lastItemRow = currentRowIdx - 1;
+                if (lastItemRow > firstItemRow) {
+                    sheet.addMergedRegion(new CellRangeAddress(firstItemRow, lastItemRow, 0, 0));
+                    sheet.addMergedRegion(new CellRangeAddress(firstItemRow, lastItemRow, 1, 1));
+                }
+
+                pointNumber++;
+            }
+
+            if (currentRowIdx > tableStartRow + 1) {
+                CellRangeAddress tableBox = new CellRangeAddress(tableStartRow, currentRowIdx - 1, 0, 8);
+                RegionUtil.setBorderTop(BorderStyle.MEDIUM, tableBox, sheet);
+                RegionUtil.setBorderBottom(BorderStyle.MEDIUM, tableBox, sheet);
+                RegionUtil.setBorderLeft(BorderStyle.MEDIUM, tableBox, sheet);
+                RegionUtil.setBorderRight(BorderStyle.MEDIUM, tableBox, sheet);
+            }
+
+            Row totalRow = sheet.createRow(currentRowIdx);
+            totalRow.setHeightInPoints(19);
+            setCell(totalRow, 7, "Итого:", totalLabelStyle);
+
+            Cell totalValCell = totalRow.createCell(8);
+            int firstDataRowExcel = tableStartRow + 2;
+            int lastDataRowExcel = currentRowIdx;
+            if (lastDataRowExcel >= firstDataRowExcel) {
+                totalValCell.setCellFormula("SUM(I" + firstDataRowExcel + ":I" + lastDataRowExcel + ")");
+            } else {
+                totalValCell.setCellValue(0.0);
+            }
+            totalValCell.setCellStyle(totalValueStyle);
+
+            int[] colWidths = {1150, 9400, 9000, 7400, 4400, 2600, 7000, 3400, 4000};
+            for (int i = 0; i < colWidths.length; i++) {
+                sheet.setColumnWidth(i, colWidths[i]);
+            }
+
+            float totalSheetHeight = 0f;
+            for (int r = 0; r <= currentRowIdx; r++) {
+                Row rowObj = sheet.getRow(r);
+                if (rowObj != null) {
+                    totalSheetHeight += rowObj.getHeightInPoints();
+                }
+            }
+            sheet.getPrintSetup().setFitHeight((short) (totalSheetHeight <= 680f ? 1 : 0));
+
+            try (FileOutputStream fos = new FileOutputStream(outputFile)) {
+                workbook.write(fos);
+            }
+        }
+    }
+
+    private void setOrderCellWithBoldNumber(Row row, int col, String text, CellStyle style, Font regularFont, Font boldFont) {
+        Cell cell = row.createCell(col);
+        cell.setCellStyle(style);
+        if (text == null || text.isEmpty()) {
+            cell.setCellValue("");
+            return;
+        }
+        XSSFRichTextString richText = new XSSFRichTextString(text);
+        richText.applyFont(regularFont);
+        Matcher m = Pattern.compile("[А-Яа-яA-Za-z]{1,6}-\\d+").matcher(text);
+        while (m.find()) {
+            richText.applyFont(m.start(), m.end(), boldFont);
+        }
+        cell.setCellValue(richText);
+    }
+
+    private void copyBarcodeFromSource(File sourceFile, Workbook targetWb, Sheet targetSheet, int startRow) {
+        if (sourceFile == null || !sourceFile.exists()) return;
+        try (FileInputStream fis = new FileInputStream(sourceFile);
+             Workbook srcWb = WorkbookFactory.create(fis)) {
+            List<? extends PictureData> pictures = srcWb.getAllPictures();
+            if (!pictures.isEmpty()) {
+                PictureData pic = pictures.get(0);
+                int picIdx = targetWb.addPicture(pic.getData(), pic.getPictureType());
+                CreationHelper helper = targetWb.getCreationHelper();
+                Drawing<?> drawing = targetSheet.createDrawingPatriarch();
+                ClientAnchor anchor = helper.createClientAnchor();
+                anchor.setCol1(6);
+                anchor.setRow1(startRow);
+                anchor.setCol2(9);
+                anchor.setRow2(startRow + 3);
+                drawing.createPicture(anchor, picIdx);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private float calculateRowHeight(String address, DeliveryItem item) {
+        int linesAddInfo = countLines(item.getAdditionalInfo(), 38);
+        int linesAddr = countLines(address, 40);
+        int linesRecip = countLines(item.getRecipient(), 30);
+        int linesOrder = countLines(item.getOrderNumber(), 28);
+        int linesAmount = countLines(item.getDisplayAmount(), 15);
+
+        int maxLines = Math.max(2, Math.max(linesAddInfo, Math.max(linesAddr, Math.max(linesRecip, Math.max(linesOrder, linesAmount)))));
+        return maxLines * 13.0f + 8f;
+    }
+
+    private int countLines(String text, int charsPerLine) {
+        if (text == null || text.isEmpty()) return 1;
+        String[] paragraphs = text.split("\\n");
+        int totalLines = 0;
+        for (String p : paragraphs) {
+            totalLines += Math.max(1, (int) Math.ceil((double) p.length() / charsPerLine));
+        }
+        return totalLines;
+    }
+
+    private void setCell(Row row, int col, String value, CellStyle style) {
+        Cell cell = row.createCell(col);
+        cell.setCellValue(value != null ? value : "");
+        cell.setCellStyle(style);
+    }
+
+    private void addPointsToMap(Map<String, RoutePoint> map, Iterable<RoutePoint> points) {
+        for (RoutePoint point : points) {
+            String norm = point.getAddress().toLowerCase().replace("  ", " ").trim();
+            String key = norm.isEmpty() ? "NO_ADDRESS_" + System.nanoTime() : norm;
+            RoutePoint existing = map.get(key);
+            if (existing == null) {
+                RoutePoint copy = new RoutePoint(point.getAddress());
+                for (DeliveryItem item : point.getItems()) {
+                    copy.addItem(item);
+                }
+                map.put(key, copy);
+            } else {
+                for (DeliveryItem item : point.getItems()) {
+                    existing.addItem(item);
+                }
+            }
+        }
+    }
+
+    private CellStyle createStyle(Workbook wb, int fontSize, boolean bold, HorizontalAlignment align, boolean border, boolean wrap) {
+        CellStyle style = wb.createCellStyle();
+        Font font = wb.createFont();
+        font.setFontName(FONT_NAME);
+        font.setFontHeightInPoints((short) fontSize);
+        font.setBold(bold);
+        font.setColor(IndexedColors.BLACK.getIndex());
+        style.setFont(font);
+        style.setFillForegroundColor(IndexedColors.WHITE.getIndex());
+        style.setFillPattern(FillPatternType.SOLID_FOREGROUND);
+        style.setAlignment(align);
+        style.setVerticalAlignment(VerticalAlignment.CENTER);
+        style.setWrapText(wrap);
+        if (border) {
+            style.setBorderTop(BorderStyle.THIN);
+            style.setBorderBottom(BorderStyle.THIN);
+            style.setBorderLeft(BorderStyle.THIN);
+            style.setBorderRight(BorderStyle.THIN);
+        }
+        return style;
+    }
+
+}

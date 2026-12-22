@@ -92,7 +92,6 @@ public class Main {
                 statusLabel.setText("Читаю файлы и распределяю по водителям...");
                 ExcelParser parser = new ExcelParser();
 
-                // Группируем файлы и распарсенные листы по нормализованной фамилии водителя
                 Map<String, List<RouteSheet>> driverSheetsMap = new LinkedHashMap<>();
                 Map<String, List<File>> driverFilesMap = new LinkedHashMap<>();
 
@@ -107,7 +106,6 @@ public class Main {
                     driverFilesMap.computeIfAbsent(driverKey, k -> new ArrayList<>()).add(f);
                 }
 
-                // Спрашиваем папку, куда сохранить все готовые файлы (по умолчанию — папка первого файла)
                 File defaultDir = selectedFiles.get(0).getParentFile();
                 JFileChooser dirChooser = new JFileChooser(defaultDir);
                 dirChooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
@@ -133,32 +131,18 @@ public class Main {
                     List<RouteSheet> sheets = entry.getValue();
                     List<File> files = driverFilesMap.get(key);
 
-                    // Сортируем маршруты одного водителя по номеру (например ЦБ-943 перед ЦБ-945)
                     List<Integer> indices = new ArrayList<>();
                     for (int i = 0; i < sheets.size(); i++) indices.add(i);
                     indices.sort(Comparator.comparing(idx -> extractRouteNumber(sheets.get(idx).getTitle())));
 
                     List<RouteSheet> sortedSheets = new ArrayList<>();
                     List<File> sortedFiles = new ArrayList<>();
-                    List<String> routeNumbers = new ArrayList<>();
                     for (int idx : indices) {
                         sortedSheets.add(sheets.get(idx));
                         sortedFiles.add(files.get(idx));
-                        String num = extractRouteNumber(sheets.get(idx).getTitle());
-                        if (!num.isEmpty()) routeNumbers.add(num);
                     }
 
-                    RouteSheet first = sortedSheets.get(0);
-                    String driverDisplayName = first.getDriver().trim().isEmpty() ? "Водитель" : first.getDriver().trim();
-                    String routeDate = extractRouteDate(first.getTitle());
-                    String datePart = routeDate.isEmpty() ? "" : " " + routeDate;
-                    String numbersPart = routeNumbers.isEmpty() ? "" : " (" + String.join(", ", routeNumbers) + ")";
-
-                    String rawFileName = (sortedSheets.size() > 1)
-                            ? driverDisplayName + " Сводный" + numbersPart + datePart + ".xlsx"
-                            : driverDisplayName + numbersPart + datePart + ".xlsx";
-
-                    String safeFileName = rawFileName.replaceAll("[\\\\/:*?\"<>|]", "_");
+                    String safeFileName = merger.buildOutputFileName(sortedSheets);
                     File outputFile = new File(targetDir, safeFileName);
 
                     if (outputFile.exists()) {
@@ -214,36 +198,9 @@ public class Main {
         return chooser.showOpenDialog(parent) == JFileChooser.APPROVE_OPTION ? chooser.getSelectedFiles() : null;
     }
 
-    private static String extractRouteNumber(String title) {
-        if (title == null) return "";
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("№\\s*([А-Яа-яA-Za-z0-9-]+)").matcher(title);
-        return m.find() ? m.group(1) : "";
-    }
-
-    private static String extractRouteDate(String title) {
-        if (title == null) return "";
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("от\\s+(\\d{1,2})\\s+([а-яА-Я]+)\\s+(\\d{4})").matcher(title);
-        if (m.find()) {
-            String day = String.format("%02d", Integer.parseInt(m.group(1)));
-            String monthWord = m.group(2).toLowerCase();
-            String yearShort = m.group(3).substring(2);
-            String month = switch (monthWord) {
-                case "января" -> "01";
-                case "февраля" -> "02";
-                case "марта" -> "03";
-                case "апреля" -> "04";
-                case "мая" -> "05";
-                case "июня" -> "06";
-                case "июля" -> "07";
-                case "августа" -> "08";
-                case "сентября" -> "09";
-                case "октября" -> "10";
-                case "ноября" -> "11";
-                case "декабря" -> "12";
-                default -> "00";
-            };
-            return day + "." + month + "." + yearShort;
-        }
-        return "";
+    private static int extractRouteNumber(String title) {
+        if (title == null) return 0;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("№\\s*[А-Яа-яA-Za-z-]*?(\\d+)").matcher(title);
+        return m.find() ? Integer.parseInt(m.group(1)) : 0;
     }
 }

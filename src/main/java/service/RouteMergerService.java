@@ -12,6 +12,7 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -21,6 +22,36 @@ import java.util.regex.Pattern;
 public class RouteMergerService {
 
     private static final String FONT_NAME = "Arial";
+
+    public String buildOutputFileName(List<RouteSheet> sheets) {
+        if (sheets == null || sheets.isEmpty()) return "Маршрутный_лист.xlsx";
+        RouteSheet first = sheets.get(0);
+
+        List<String> routeNumbers = new ArrayList<>();
+        Pattern p = Pattern.compile("№\\s*[А-Яа-яA-Za-z-]*?(\\d+)");
+        for (RouteSheet s : sheets) {
+            if (s.getTitle() == null) continue;
+            Matcher m = p.matcher(s.getTitle());
+            while (m.find()) {
+                String num = m.group(1);
+                if (!routeNumbers.contains(num)) {
+                    routeNumbers.add(num);
+                }
+            }
+        }
+        String numbersPart = routeNumbers.isEmpty() ? "" : "(" + String.join(", ", routeNumbers) + ") ";
+        String driverPart = (first.getDriver() != null ? first.getDriver() : "Без_водителя")
+                .replaceAll("[\\\\/:*?\"<>|]", "").trim();
+
+        String rawDate = (first.getStartTime() != null && !first.getStartTime().isEmpty())
+                ? first.getStartTime() : first.getEndTime();
+        String datePart = "";
+        if (rawDate != null && !rawDate.isEmpty()) {
+            datePart = " " + rawDate.split("\\s+")[0].replaceAll("[\\\\/:*?\"<>|]", ".");
+
+        }
+        return (numbersPart + driverPart + datePart).trim() + ".xlsx";
+    }
 
     public void mergeAndSave(List<RouteSheet> sheets, List<File> sourceFiles, File outputFile) throws Exception {
         if (sheets == null || sheets.isEmpty()) return;
@@ -46,24 +77,22 @@ public class RouteMergerService {
             sheet.setFitToPage(true);
             sheet.getPrintSetup().setFitWidth((short) 1);
 
-            sheet.setMargin(Sheet.LeftMargin, 0.3);
-            sheet.setMargin(Sheet.RightMargin, 0.3);
-            sheet.setMargin(Sheet.TopMargin, 0.3);
-            sheet.setMargin(Sheet.BottomMargin, 0.3);
+            sheet.setMargin(Sheet.LeftMargin, 0.25);
+            sheet.setMargin(Sheet.RightMargin, 0.25);
+            sheet.setMargin(Sheet.TopMargin, 0.25);
+            sheet.setMargin(Sheet.BottomMargin, 0.25);
 
             int barcodeCount = (sourceFiles != null) ? sourceFiles.size() : 0;
             for (int i = 0; i < barcodeCount; i++) {
                 copyBarcodeFromSource(sourceFiles.get(i), workbook, sheet, i * 4);
             }
 
-            CellStyle titleStyle = createStyle(workbook, 14, true, HorizontalAlignment.LEFT, false, false);
+            CellStyle titleStyle = createStyle(workbook, 13, true, HorizontalAlignment.LEFT, false, false);
             CellStyle metaLabelStyle = createStyle(workbook, 9, false, HorizontalAlignment.LEFT, false, false);
             CellStyle metaValueStyle = createStyle(workbook, 9, true, HorizontalAlignment.LEFT, false, false);
-
             CellStyle planLabelBorderStyle = createStyle(workbook, 9, false, HorizontalAlignment.LEFT, true, false);
             CellStyle planHeaderStyle = createStyle(workbook, 9, false, HorizontalAlignment.CENTER, true, false);
             CellStyle planTimeStyle = createStyle(workbook, 9, true, HorizontalAlignment.CENTER, true, false);
-
             CellStyle headerStyle = createStyle(workbook, 9, true, HorizontalAlignment.CENTER, true, true);
             CellStyle cellLeftStyle = createStyle(workbook, 8, false, HorizontalAlignment.LEFT, true, true);
             CellStyle cellCenterStyle = createStyle(workbook, 8, false, HorizontalAlignment.CENTER, true, true);
@@ -71,18 +100,14 @@ public class RouteMergerService {
             Font regularOrderFont = workbook.createFont();
             regularOrderFont.setFontName(FONT_NAME);
             regularOrderFont.setFontHeightInPoints((short) 8);
-            regularOrderFont.setBold(false);
 
             Font boldOrderFont = workbook.createFont();
             boldOrderFont.setFontName(FONT_NAME);
-            boldOrderFont.setFontHeightInPoints((short) 9);
+            boldOrderFont.setFontHeightInPoints((short) 8);
             boldOrderFont.setBold(true);
 
             CellStyle amountStyle = createStyle(workbook, 8, false, HorizontalAlignment.RIGHT, true, true);
             amountStyle.setDataFormat(workbook.createDataFormat().getFormat("#,##0.00"));
-
-            CellStyle multiAmountStyle = createStyle(workbook, 8, false, HorizontalAlignment.RIGHT, true, true);
-            multiAmountStyle.setDataFormat(workbook.createDataFormat().getFormat("@"));
 
             CellStyle totalLabelStyle = createStyle(workbook, 9, true, HorizontalAlignment.RIGHT, false, false);
             CellStyle totalValueStyle = createStyle(workbook, 9, true, HorizontalAlignment.RIGHT, true, false);
@@ -95,12 +120,12 @@ public class RouteMergerService {
             int topEmptyRows = Math.max(7, barcodeCount * 4 - 1);
             for (int i = 0; i < topEmptyRows; i++) {
                 Row r = sheet.createRow(i);
-                r.setHeightInPoints((i % 4 == 3) ? 14 : 17);
+                r.setHeightInPoints((i % 4 == 3) ? 12 : 15);
             }
 
             int titleRowIdx = topEmptyRows;
             Row titleRow = sheet.createRow(titleRowIdx);
-            titleRow.setHeightInPoints(24);
+            titleRow.setHeightInPoints(21);
             Cell titleCell = titleRow.createCell(0);
             titleCell.setCellValue(mergedTitle);
             titleCell.setCellStyle(titleStyle);
@@ -108,10 +133,10 @@ public class RouteMergerService {
             sheet.addMergedRegion(titleRegion);
             RegionUtil.setBorderBottom(BorderStyle.MEDIUM, titleRegion, sheet);
 
-            sheet.createRow(titleRowIdx + 1).setHeightInPoints(6);
+            sheet.createRow(titleRowIdx + 1).setHeightInPoints(4);
 
             Row rMeta1 = sheet.createRow(titleRowIdx + 2);
-            rMeta1.setHeightInPoints(15);
+            rMeta1.setHeightInPoints(14);
             setCell(rMeta1, 0, "Транспорт:", metaLabelStyle);
             sheet.addMergedRegion(new CellRangeAddress(titleRowIdx + 2, titleRowIdx + 2, 0, 1));
             setCell(rMeta1, 2, firstSheet.getTransport(), metaValueStyle);
@@ -121,7 +146,7 @@ public class RouteMergerService {
             setCell(rMeta1, 8, "Факт", planHeaderStyle);
 
             Row rMeta2 = sheet.createRow(titleRowIdx + 3);
-            rMeta2.setHeightInPoints(15);
+            rMeta2.setHeightInPoints(14);
             setCell(rMeta2, 0, "Водитель:", metaLabelStyle);
             sheet.addMergedRegion(new CellRangeAddress(titleRowIdx + 3, titleRowIdx + 3, 0, 1));
             setCell(rMeta2, 2, firstSheet.getDriver(), metaValueStyle);
@@ -131,7 +156,7 @@ public class RouteMergerService {
             setCell(rMeta2, 8, firstSheet.getStartTime(), planTimeStyle);
 
             Row rMeta3 = sheet.createRow(titleRowIdx + 4);
-            rMeta3.setHeightInPoints(15);
+            rMeta3.setHeightInPoints(14);
             setCell(rMeta3, 0, "Склады погрузки:", metaLabelStyle);
             sheet.addMergedRegion(new CellRangeAddress(titleRowIdx + 4, titleRowIdx + 4, 0, 1));
             setCell(rMeta3, 2, sheets.size() > 1 ? "Основной, Розница" : "Основной", metaValueStyle);
@@ -139,14 +164,14 @@ public class RouteMergerService {
             setCell(rMeta3, 7, firstSheet.getEndTime(), planTimeStyle);
             setCell(rMeta3, 8, firstSheet.getEndTime(), planTimeStyle);
 
-            sheet.createRow(titleRowIdx + 5).setHeightInPoints(8);
+            sheet.createRow(titleRowIdx + 5).setHeightInPoints(6);
 
             int tableStartRow = titleRowIdx + 6;
             int excelHeaderRowNum = tableStartRow + 1;
             sheet.setRepeatingRows(CellRangeAddress.valueOf(excelHeaderRowNum + ":" + excelHeaderRowNum));
 
             Row headerRow = sheet.createRow(tableStartRow);
-            headerRow.setHeightInPoints(24);
+            headerRow.setHeightInPoints(20);
             String[] headers = {
                     "№", "Адрес", "Дополнительная информация", "Получатель",
                     "Менеджер", "Прим", "Распоряжения", "Согл-ие", "Сумма"
@@ -154,6 +179,12 @@ public class RouteMergerService {
             for (int i = 0; i < headers.length; i++) {
                 setCell(headerRow, i, headers[i], headerStyle);
             }
+
+            int[] colWidths = {1100, 11200, 10800, 8400, 4400, 2200, 9600, 3200, 3800};
+            for (int i = 0; i < colWidths.length; i++) {
+                sheet.setColumnWidth(i, colWidths[i]);
+            }
+
             int currentRowIdx = tableStartRow + 1;
             int pointNumber = 1;
 
@@ -180,23 +211,16 @@ public class RouteMergerService {
                     setCell(row, 3, item.getRecipient(), cellLeftStyle);
                     setCell(row, 4, item.getManager(), cellLeftStyle);
                     setCell(row, 5, item.getNote(), cellLeftStyle);
-
                     setOrderCellWithBoldNumber(row, 6, item.getOrderNumber(), cellLeftStyle, regularOrderFont, boldOrderFont);
-
                     setCell(row, 7, item.getAgreement(), cellCenterStyle);
 
                     Cell c8 = row.createCell(8);
-                    if (item.getDisplayAmount() != null && !item.getDisplayAmount().isEmpty()) {
-                        c8.setCellValue(item.getDisplayAmount());
-                        c8.setCellStyle(multiAmountStyle);
-                    } else if (item.getAmount() > 0) {
+                    if (item.getAmount() > 0) {
                         c8.setCellValue(item.getAmount());
-                        c8.setCellStyle(amountStyle);
-                    } else {
-                        c8.setCellStyle(amountStyle);
                     }
+                    c8.setCellStyle(amountStyle);
 
-                    row.setHeightInPoints(calculateRowHeight(point.getAddress(), item));
+                    row.setHeightInPoints(calculateCompactRowHeight(point.getAddress(), items.size(), item));
                     currentRowIdx++;
                 }
 
@@ -206,6 +230,20 @@ public class RouteMergerService {
                     sheet.addMergedRegion(new CellRangeAddress(firstItemRow, lastItemRow, 1, 1));
                 }
 
+                for (int idx = 0; idx < items.size(); idx++) {
+                    if ("MERGED_SUB".equals(items.get(idx).getDisplayAmount())) {
+                        int subRow = firstItemRow + idx;
+                        int parentRow = subRow - 1;
+                        while (parentRow > firstItemRow && "MERGED_SUB".equals(items.get(parentRow - firstItemRow).getDisplayAmount())) {
+                            parentRow--;
+                        }
+                        if (idx == items.size() - 1 || !"MERGED_SUB".equals(items.get(idx + 1).getDisplayAmount())) {
+                            for (int col : new int[]{2, 3, 4, 5, 6, 7}) {
+                                sheet.addMergedRegion(new CellRangeAddress(parentRow, subRow, col, col));
+                            }
+                        }
+                    }
+                }
                 pointNumber++;
             }
 
@@ -218,7 +256,7 @@ public class RouteMergerService {
             }
 
             Row totalRow = sheet.createRow(currentRowIdx);
-            totalRow.setHeightInPoints(19);
+            totalRow.setHeightInPoints(18);
             setCell(totalRow, 7, "Итого:", totalLabelStyle);
 
             Cell totalValCell = totalRow.createCell(8);
@@ -231,10 +269,9 @@ public class RouteMergerService {
             }
             totalValCell.setCellStyle(totalValueStyle);
 
-            int[] colWidths = {1150, 9400, 9000, 7400, 4400, 2600, 7000, 3400, 4000};
-            for (int i = 0; i < colWidths.length; i++) {
-                sheet.setColumnWidth(i, colWidths[i]);
-            }
+            FormulaEvaluator evaluator = workbook.getCreationHelper().createFormulaEvaluator();
+            evaluator.evaluateAll();
+            workbook.setForceFormulaRecalculation(true);
 
             float totalSheetHeight = 0f;
             for (int r = 0; r <= currentRowIdx; r++) {
@@ -243,7 +280,7 @@ public class RouteMergerService {
                     totalSheetHeight += rowObj.getHeightInPoints();
                 }
             }
-            sheet.getPrintSetup().setFitHeight((short) (totalSheetHeight <= 680f ? 1 : 0));
+            sheet.getPrintSetup().setFitHeight((short) (totalSheetHeight <= 720f ? 1 : 0));
 
             try (FileOutputStream fos = new FileOutputStream(outputFile)) {
                 workbook.write(fos);
@@ -288,15 +325,16 @@ public class RouteMergerService {
         }
     }
 
-    private float calculateRowHeight(String address, DeliveryItem item) {
-        int linesAddInfo = countLines(item.getAdditionalInfo(), 38);
-        int linesAddr = countLines(address, 40);
-        int linesRecip = countLines(item.getRecipient(), 30);
-        int linesOrder = countLines(item.getOrderNumber(), 28);
-        int linesAmount = countLines(item.getDisplayAmount(), 15);
+    private float calculateCompactRowHeight(String address, int totalItemsInPoint, DeliveryItem item) {
+        int linesAddInfoTotal = countLines(item.getAdditionalInfo(), 46);
+        int linesAddInfoPerRow = Math.max(1, (int) Math.ceil((double) linesAddInfoTotal / totalItemsInPoint));
+        int linesAddrTotal = countLines(address, 48);
+        int linesAddrPerRow = Math.max(1, (int) Math.ceil((double) linesAddrTotal / totalItemsInPoint));
+        int linesRecip = countLines(item.getRecipient(), 35);
+        int linesOrder = countLines(item.getOrderNumber(), 32);
 
-        int maxLines = Math.max(2, Math.max(linesAddInfo, Math.max(linesAddr, Math.max(linesRecip, Math.max(linesOrder, linesAmount)))));
-        return maxLines * 13.0f + 8f;
+        int maxLines = Math.max(1, Math.max(linesAddInfoPerRow, Math.max(linesAddrPerRow, Math.max(linesRecip, linesOrder))));
+        return maxLines * 11.2f + 4.5f;
     }
 
     private int countLines(String text, int charsPerLine) {
@@ -355,5 +393,5 @@ public class RouteMergerService {
         }
         return style;
     }
-
 }
+

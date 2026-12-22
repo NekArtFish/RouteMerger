@@ -7,7 +7,9 @@ import org.apache.poi.ss.usermodel.*;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -31,7 +33,6 @@ public class ExcelParser {
             int headerRowIndex = -1;
             Map<String, Integer> colMap = new HashMap<>();
 
-            // 1. Читаем шапку документа и ищем строку заголовков таблицы
             for (int r = 0; r <= Math.min(25, sheet.getLastRowNum()); r++) {
                 Row row = sheet.getRow(r);
                 if (row == null) continue;
@@ -88,7 +89,6 @@ public class ExcelParser {
 
             RoutePoint currentPoint = null;
 
-            // 2. Читаем строки таблицы до строки "Итого"
             for (int r = headerRowIndex + 1; r <= sheet.getLastRowNum(); r++) {
                 Row row = sheet.getRow(r);
                 if (row == null) continue;
@@ -100,17 +100,15 @@ public class ExcelParser {
 
                 String numText = getCellText(row, colNum);
                 String address = getCellText(row, colAddress);
-                String addInfo = getCellText(row, colAddInfo);
+                String orderNumber = getCellText(row, colOrder);
+                String addInfo = cleanAddInfo(getCellText(row, colAddInfo), orderNumber);
                 String recipient = getCellText(row, colRecipient);
                 String manager = getCellText(row, colManager);
                 String note = getCellText(row, colNote);
-                String orderNumber = getCellText(row, colOrder);
                 String agreement = getCellText(row, colAgreement);
 
-                // Собираем суммы из колонки "Сумма" и соседних объединённых ячеек справа (игнорируя #NULL!)
-                String amountRaw = collectAmountText(row, colAmount);
+                List<Double> amounts = collectNumericAmounts(row, colAmount);
 
-                // Новая точка начинается, если в колонке № стоит цифра или сменился непустой адрес
                 boolean isNewNumber = numText.matches("\\d+");
                 if (isNewNumber || (!address.isEmpty() && currentPoint == null)) {
                     currentPoint = new RoutePoint(address);
@@ -120,29 +118,28 @@ public class ExcelParser {
                     currentPoint = new RoutePoint(address);
                     routeSheet.addPoint(currentPoint);
                 }
-
-                boolean hasData = !orderNumber.isEmpty() || !amountRaw.isEmpty()
+                boolean hasData = !orderNumber.isEmpty() || !amounts.isEmpty()
                         || !addInfo.isEmpty() || !note.isEmpty() || !recipient.isEmpty();
 
                 if (currentPoint != null && hasData) {
-                    String[] amountParts = amountRaw.isEmpty() ? new String[0] : amountRaw.split("[\\n\\r]+");
-                    if (amountParts.length > 1) {
-                        for (int idx = 0; idx < amountParts.length; idx++) {
-                            double singleVal = sumAllNumbersInText(amountParts[idx]);
+                    if (amounts.size() > 1) {
+                        for (int idx = 0; idx < amounts.size(); idx++) {
                             if (idx == 0) {
                                 currentPoint.addItem(new DeliveryItem(
-                                        addInfo, recipient, manager, note, orderNumber, agreement, singleVal
+                                        addInfo, recipient, manager, note, orderNumber, agreement, amounts.get(idx)
                                 ));
                             } else {
-                                currentPoint.addItem(new DeliveryItem(
-                                        "", "", "", "", "", "", singleVal
-                                ));
+                                DeliveryItem subItem = new DeliveryItem(
+                                        "", "", "", "", "", "", amounts.get(idx)
+                                );
+                                subItem.setDisplayAmount("MERGED_SUB");
+                                currentPoint.addItem(subItem);
                             }
                         }
                     } else {
-                        double totalRowAmount = sumAllNumbersInText(amountRaw);
+                        double singleVal = amounts.isEmpty() ? 0.0 : amounts.get(0);
                         currentPoint.addItem(new DeliveryItem(
-                                addInfo, recipient, manager, note, orderNumber, agreement, totalRowAmount
+                                addInfo, recipient, manager, note, orderNumber, agreement, singleVal
                         ));
                     }
                 }
@@ -152,67 +149,76 @@ public class ExcelParser {
         }
     }
 
+    private String cleanAddInfo(String addInfo, String orderNumber) {
+        if (addInfo == null || addInfo.isEmpty()) return "";
+        String[] lines = addInfo.split("[\\n\\r]+");
+        if (orderNumber == null || orderNumber.isEmpty()) {
+            return addInfo.trim();
+        }
+        Matcher m = Pattern.compile("[А-Яа-яA-Za-z]{1,6}-\\d+").matcher(orderNumber);
+        List<String> orderCodes = new ArrayList<>();
+        while (m.find()) {
+            orderCodes.add(m.group());
+        }
+        if (orderCodes.isEmpty()) return addInfo.trim();
+
+        boolean hasAnyOrderTag = false;
+        for (String line : lines) {
+            if (Pattern.compile("[А-Яа-яA-Za-z]{1,6}-\\d+").matcher(line).find()) {
+                hasAnyOrderTag = true;
+                break;
+            }
+        }
+        if (!hasAnyOrderTag) return addInfo.trim();
+
+        StringBuilder filtered = new StringBuilder();
+        boolean keepCurrentBlock = false;
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) continue;
+            if (Pattern.compile("[А-Яа-яA-Za-z]{1,6}-\\d+").matcher(trimmed).find()) {
+                keepCurrentBlock = false;
+                for (String code : orderCodes) {
+                    if (trimmed.contains(code)) {
+                        keepCurrentBlock = true;
+                        break;
+                    }
+                }
+            }
+            if (keepCurrentBlock) {
+                if (filtered.length() > 0) filtered.append("\n");
+                filtered.append(trimmed);
+            }
+        }
+        return filtered.length() > 0 ? filtered.toString() : addInfo.trim();
+    }
+
     private String normalizeAddress(String addr) {
         if (addr == null) return "";
         return addr.toLowerCase().replaceAll("\\s+", " ").trim();
     }
 
-    private String collectAmountText(Row row, int colAmount) {
-        if (colAmount < 0) return "";
-        java.util.List<String> amounts = new java.util.ArrayList<>();
-        Pattern numPattern = Pattern.compile("\\b\\d{1,3}(?:[\\s\\u00A0]\\d{3})+(?:[.,]\\d+)?\\b|\\b\\d+(?:[.,]\\d+)?\\b");
+    private List<Double> collectNumericAmounts(Row row, int colAmount) {
+        List<Double> result = new ArrayList<>();
+        if (colAmount < 0) return result;
+        Pattern numPattern = Pattern.compile("(?:\\b\\d{1,3}[\\s\\u00A0]\\d{3}[.,]\\d+\\b|\\b\\d+[.,]\\d+\\b|\\b\\d{1,3}[\\s\\u00A0]\\d{3}\\b|\\b\\d+\\b)");
 
         for (int c = colAmount; c < row.getLastCellNum(); c++) {
             String val = getCellText(row, c);
             if (!val.isEmpty()) {
                 Matcher m = numPattern.matcher(val);
                 while (m.find()) {
-                    amounts.add(m.group().trim());
+                    String cleaned = m.group().replaceAll("[\\s\\u00A0]", "").replace(",", ".");
+                    try {
+                        result.add(Double.parseDouble(cleaned));
+                    } catch (NumberFormatException ignored) {
+                    }
                 }
             }
         }
-        return String.join("\n", amounts);
+        return result;
     }
 
-
-    private double sumAllNumbersInText(String text) {
-        if (text == null || text.isEmpty()) return 0.0;
-        double sum = 0.0;
-        for (String line : text.split("[\\n\\r]+")) {
-            String cleaned = line.replaceAll("[\\s\\u00A0]", "").replace(",", ".");
-            try {
-                sum += Double.parseDouble(cleaned);
-            } catch (NumberFormatException ignored) {
-            }
-        }
-        return sum;
-    }
-
-    private String formatMultiAmounts(String raw) {
-        if (raw == null || raw.isEmpty()) return "";
-        String[] lines = raw.split("[\\n\\r]+");
-        if (lines.length <= 1) return "";
-        java.text.DecimalFormatSymbols symbols = new java.text.DecimalFormatSymbols(new java.util.Locale("ru", "RU"));
-        symbols.setGroupingSeparator(' ');
-        symbols.setDecimalSeparator(',');
-        java.text.DecimalFormat df = new java.text.DecimalFormat("#,##0.00", symbols);
-
-        StringBuilder sb = new StringBuilder();
-        for (String line : lines) {
-            String cleaned = line.replaceAll("[\\s\\u00A0]", "").replace(",", ".");
-            try {
-                double val = Double.parseDouble(cleaned);
-                if (sb.length() > 0) sb.append("\n");
-                sb.append(df.format(val));
-            } catch (NumberFormatException ignored) {
-                if (sb.length() > 0) sb.append("\n");
-                sb.append(line);
-            }
-        }
-        return sb.toString();
-    }
-
-    // Главный фильтр: отсекаем любые ошибки формул 1С (#NULL!, #ЗНАЧ!, #REF! и т.д.)
     private String getCellText(Row row, int colIndex) {
         if (colIndex < 0 || row == null) return "";
         Cell cell = row.getCell(colIndex);

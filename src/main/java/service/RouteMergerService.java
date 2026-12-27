@@ -51,7 +51,9 @@ public class RouteMergerService {
         }
         return (numbersPart + driverPart + datePart).trim() + ".xlsx";
     }
-    public double mergeAndSave(List<RouteSheet> sheets, List<File> sourceFiles, File outputFile) throws Exception {
+    public double mergeAndSave(List<RouteSheet> sheets, List<File> sourceFiles, File outputFile,
+                               boolean optimizeRoute, boolean prioritizeDeadlines,
+                               String warehouseAddress) throws Exception {
         if (sheets == null || sheets.isEmpty()) return 0.0;
 
         RouteSheet firstSheet = sheets.get(0);
@@ -68,6 +70,10 @@ public class RouteMergerService {
         for (RouteSheet s : sheets) {
             addPointsToMap(groupedPoints, s.getPoints());
         }
+
+        List<RoutePoint> finalPoints = RouteOptimizer.optimize(
+                new ArrayList<>(groupedPoints.values()), optimizeRoute, prioritizeDeadlines, warehouseAddress
+        );
 
         double calculatedTotalSum = 0.0;
 
@@ -87,7 +93,6 @@ public class RouteMergerService {
                 copyBarcodeFromSource(sourceFiles.get(i), workbook, sheet, i * 4);
             }
 
-            // Шапка документа остаётся без изменений
             CellStyle titleStyle = createStyle(workbook, 13, true, HorizontalAlignment.LEFT, false, false);
             CellStyle metaLabelStyle = createStyle(workbook, 9, false, HorizontalAlignment.LEFT, false, false);
             CellStyle metaValueStyle = createStyle(workbook, 9, true, HorizontalAlignment.LEFT, false, false);
@@ -95,7 +100,6 @@ public class RouteMergerService {
             CellStyle planHeaderStyle = createStyle(workbook, 9, false, HorizontalAlignment.CENTER, true, false);
             CellStyle planTimeStyle = createStyle(workbook, 9, true, HorizontalAlignment.CENTER, true, false);
 
-            // Основной шрифт таблицы поднят до 11 pt
             CellStyle headerStyle = createStyle(workbook, 11, true, HorizontalAlignment.CENTER, true, true);
             CellStyle cellLeftStyle = createStyle(workbook, 11, false, HorizontalAlignment.LEFT, true, true);
             CellStyle cellCenterStyle = createStyle(workbook, 11, false, HorizontalAlignment.CENTER, true, true);
@@ -182,15 +186,15 @@ public class RouteMergerService {
                 setCell(headerRow, i, headers[i], headerStyle);
             }
 
-            // Расширенные столбцы под 11-й шрифт (чтобы текст и миллионы не перекрывались)
             int[] colWidths = {1400, 14500, 14000, 11000, 5800, 2800, 12500, 4200, 5800};
             for (int i = 0; i < colWidths.length; i++) {
                 sheet.setColumnWidth(i, colWidths[i]);
             }
+
             int currentRowIdx = tableStartRow + 1;
             int pointNumber = 1;
 
-            for (RoutePoint point : groupedPoints.values()) {
+            for (RoutePoint point : finalPoints) {
                 List<DeliveryItem> items = point.getItems();
                 if (items.isEmpty()) continue;
 

@@ -72,7 +72,6 @@ public class RouteOptimizer {
             }
             saveCache();
         }
-
         List<RoutePoint> result = new ArrayList<>();
 
         if (prioritizeDeadlines) {
@@ -141,7 +140,6 @@ public class RouteOptimizer {
         return result;
     }
 
-    // Если в комментарии есть "Доставка на адрес: ул. Гагарина, д. 48", берём его для карты вместо юр. адреса в ЛО
     private static String getEffectiveAddress(RoutePoint point) {
         for (DeliveryItem item : point.getItems()) {
             String info = item.getAdditionalInfo();
@@ -153,16 +151,41 @@ public class RouteOptimizer {
         }
         return point.getAddress();
     }
-
     private static boolean isSdekOrOtherCity(RoutePoint point) {
         for (DeliveryItem item : point.getItems()) {
             String info = item.getAdditionalInfo();
-            if (info != null && info.toLowerCase().contains("сдэк")) {
-                return true;
+            if (info != null) {
+                String lowInfo = info.toLowerCase();
+                if (lowInfo.contains("сдэк") || lowInfo.contains("пэк") || lowInfo.contains("деловые линии")
+                        || lowInfo.contains("байкал") || lowInfo.contains("энергия") || lowInfo.contains("тк ")) {
+                    return true;
+                }
             }
         }
         String addr = point.getAddress() != null ? point.getAddress().toLowerCase() : "";
-        return addr.contains("мурманск") || addr.contains("москва");
+        String[] remoteCities = {
+                "мурманск", "москва", "архангельск", "петрозаводск", "великий новгород",
+                "псков", "вологда", "череповец", "калининград", "сыктывкар", "тверь", "ярославль"
+        };
+        for (String city : remoteCities) {
+            if (addr.contains(city)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isLeningradOblastCity(String lowerAddr) {
+        String[] loCities = {
+                "всеволожск", "гатчина", "выборг", "тосно", "кировск", "луга", "сосновый бор",
+                "тихвин", "кириши", "кингисепп", "волхов", "сланцы", "приозерск", "подпорожье",
+                "лодейное поле", "бокситогорск", "пикалево", "пикалёво", "сертолово", "мурино",
+                "кудрово", "бугры", "новое девяткино", "янино", "колтуши", "разметелево",
+                "никольское", "отрадное", "шлиссельбург", "коммунар", "сиверский", "волосово",
+                "рощино", "рощинское", "токсово", "сосново", "приморск", "светогорск", "ивангород"
+        };
+        for (String city : loCities) {
+            if (lowerAddr.contains(city)) return true;
+        }
+        return false;
     }
 
     private static double[] resolveWarehouseCoords(String input) {
@@ -182,42 +205,19 @@ public class RouteOptimizer {
 
         resolveCoordinates(trimmed);
         return getCachedCoords(trimmed);
-
     }
-    public static String searchWarehouseInteractive(String input) {
 
-        if (input == null || input.trim().isEmpty()) return null;
-        String trimmed = input.trim();
-
-        Matcher coordMatcher = Pattern.compile("^([0-9.-]+)\\s*[,;\\s]\\s*([0-9.-]+)$").matcher(trimmed);
-        if (coordMatcher.find()) {
-            return coordMatcher.group(1) + ", " + coordMatcher.group(2);
-        }
-
-        loadCache();
-        resolveCoordinates(trimmed);
-        saveCache();
-
-        double[] coords = getCachedCoords(trimmed);
-        if (coords != null) {
-            return String.format(Locale.US, "%.6f, %.6f", coords[0], coords[1]);
-        }
-        return null;
-    }
-    // Возвращает красивый человеческий адрес для поля ввода, а координаты тихо кэширует
     public static String resolvePrettyAddress(String input) {
         if (input == null || input.trim().isEmpty()) return null;
         String trimmed = input.trim();
         loadCache();
 
-        // 1. Если пользователь вставил координаты с карты — переводим их обратно в нормальный адрес (Reverse Geocoding)
         Matcher coordMatcher = Pattern.compile("^([0-9.-]+)\\s*[,;\\s]\\s*([0-9.-]+)$").matcher(trimmed);
         if (coordMatcher.find()) {
             try {
                 double lat = Double.parseDouble(coordMatcher.group(1));
                 double lon = Double.parseDouble(coordMatcher.group(2));
                 String host = "https://" + "nominatim." + "openstreetmap.org";
-
                 String url = host + "/reverse?lat=" + lat + "&lon=" + lon + "&format=json&accept-language=ru";
 
                 HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
@@ -249,22 +249,23 @@ public class RouteOptimizer {
             return null;
         }
 
-        // 2. Если пользователь ввёл адрес текстом — находим координаты и возвращаем аккуратный адрес
         resolveCoordinates(trimmed);
         saveCache();
         double[] coords = getCachedCoords(trimmed);
         if (coords != null) {
             String clean = cleanAddressForMap(trimmed);
-            return clean.toLowerCase().contains("санкт-петербург") ? clean : "Санкт-Петербург, " + clean;
+            String low = clean.toLowerCase();
+            if (low.contains("санкт-петербург") || low.contains("ленинград") || low.contains("обл")) {
+                return clean;
+            }
+            return isLeningradOblastCity(low) ? "Ленинградская область, " + clean : "Санкт-Петербург, " + clean;
         }
         return null;
     }
-
     private static String extractJsonField(String json, String key) {
         Matcher m = Pattern.compile("\"" + key + "\":\"([^\"]+)\"").matcher(json);
         return m.find() ? m.group(1) : "";
     }
-
 
     private static int extractDeadlineHour(RoutePoint point) {
         int earliest = 99;
@@ -296,21 +297,21 @@ public class RouteOptimizer {
         if (key.isEmpty() || GEO_CACHE.containsKey(key)) return;
 
         try {
-            String lower = clean.toLowerCase();
-            String query = (lower.contains("санкт-петербург") || lower.contains("ленинград") || lower.contains("обл"))
-                    ? clean
-                    : "Санкт-Петербург " + clean;
+            String query;
+            if (key.contains("санкт-петербург") || key.contains("ленинград") || key.contains("обл")) {
+                query = clean;
+            } else if (isLeningradOblastCity(key)) {
+                query = "Ленинградская область, " + clean;
+            } else {
+                query = "Санкт-Петербург, " + clean;
+            }
             query = query.replace(",", " ").replaceAll("\\s+", " ").trim();
 
             String encoded = URLEncoder.encode(query, StandardCharsets.UTF_8);
             String host = "https://" + "nominatim." + "openstreetmap.org";
+            String url = host + "/search?q=" + encoded + "&format=json&limit=1";
 
-            String path = "/search?q=" + encoded + "&format=json&limit=1";
-            String url = host + path;
-
-            HttpClient client = HttpClient.newBuilder()
-                    .connectTimeout(Duration.ofSeconds(4))
-                    .build();
+            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(url))
                     .header("User-Agent", "RouteMergerApp/1.4 (contact@routemerger.local)")
@@ -333,7 +334,6 @@ public class RouteOptimizer {
         } catch (Exception ignored) {
         }
     }
-
 
     private static String cleanAddressForMap(String raw) {
         if (raw == null) return "";
@@ -381,4 +381,3 @@ public class RouteOptimizer {
         }
     }
 }
-

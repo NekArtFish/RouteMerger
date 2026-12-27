@@ -9,6 +9,7 @@ public class RouteSheet {
     private String driver;
     private String startTime = "";
     private String endTime = "";
+    private double originalTotal = 0.0;
     private List<RoutePoint> points = new ArrayList<>();
 
     public RouteSheet(String title, String transport, String driver) {
@@ -28,5 +29,7 @@ public class RouteSheet {
     public void setStartTime(String startTime) { this.startTime = startTime; }
     public String getEndTime() { return endTime; }
     public void setEndTime(String endTime) { this.endTime = endTime; }
+    public double getOriginalTotal() { return originalTotal; }
+    public void setOriginalTotal(double originalTotal) { this.originalTotal = originalTotal; }
     public List<RoutePoint> getPoints() { return points; }
 }

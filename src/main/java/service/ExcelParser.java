@@ -88,6 +88,7 @@ public class ExcelParser {
             routeSheet.setEndTime(endTime);
 
             RoutePoint currentPoint = null;
+            double rawFileSum = 0.0;
 
             for (int r = headerRowIndex + 1; r <= sheet.getLastRowNum(); r++) {
                 Row row = sheet.getRow(r);
@@ -108,6 +109,9 @@ public class ExcelParser {
                 String agreement = getCellText(row, colAgreement);
 
                 List<Double> amounts = collectNumericAmounts(row, colAmount);
+                for (Double val : amounts) {
+                    rawFileSum += val;
+                }
 
                 boolean isNewNumber = numText.matches("\\d+");
                 if (isNewNumber || (!address.isEmpty() && currentPoint == null)) {
@@ -145,6 +149,7 @@ public class ExcelParser {
                 }
             }
 
+            routeSheet.setOriginalTotal(rawFileSum);
             return routeSheet;
         }
     }
@@ -152,14 +157,11 @@ public class ExcelParser {
     private String cleanAddInfo(String addInfo, String orderNumber) {
         if (addInfo == null || addInfo.isEmpty()) return "";
         String[] lines = addInfo.split("[\\n\\r]+");
-        if (orderNumber == null || orderNumber.isEmpty()) {
-            return addInfo.trim();
-        }
+        if (orderNumber == null || orderNumber.isEmpty()) return addInfo.trim();
+
         Matcher m = Pattern.compile("[А-Яа-яA-Za-z]{1,6}-\\d+").matcher(orderNumber);
         List<String> orderCodes = new ArrayList<>();
-        while (m.find()) {
-            orderCodes.add(m.group());
-        }
+        while (m.find()) orderCodes.add(m.group());
         if (orderCodes.isEmpty()) return addInfo.trim();
 
         boolean hasAnyOrderTag = false;
@@ -200,10 +202,29 @@ public class ExcelParser {
 
     private List<Double> collectNumericAmounts(Row row, int colAmount) {
         List<Double> result = new ArrayList<>();
-        if (colAmount < 0) return result;
-        Pattern numPattern = Pattern.compile("(?:\\b\\d{1,3}[\\s\\u00A0]\\d{3}[.,]\\d+\\b|\\b\\d+[.,]\\d+\\b|\\b\\d{1,3}[\\s\\u00A0]\\d{3}\\b|\\b\\d+\\b)");
+        if (colAmount < 0 || row == null) return result;
+
+        Pattern numPattern = Pattern.compile(
+                "(?:\\b\\d{1,3}[\\s\\u00A0]+\\d{3}[\\s\\u00A0]+\\d{3}(?:[.,]\\d+)?\\b(?![\\s\\u00A0]+\\d{3})" +
+                        "|\\b\\d{1,3}[\\s\\u00A0]+\\d{3}(?:[.,]\\d+)?\\b" +
+                        "|\\b\\d+(?:[.,]\\d+)?\\b)"
+        );
 
         for (int c = colAmount; c < row.getLastCellNum(); c++) {
+            Cell cell = row.getCell(c);
+            if (cell == null) continue;
+
+            if (cell.getCellType() == CellType.NUMERIC && !DateUtil.isCellDateFormatted(cell)) {
+                double num = cell.getNumericCellValue();
+                if (num != 0.0) result.add(num);
+                continue;
+            }
+            if (cell.getCellType() == CellType.FORMULA && cell.getCachedFormulaResultType() == CellType.NUMERIC) {
+                double num = cell.getNumericCellValue();
+                if (num != 0.0) result.add(num);
+                continue;
+            }
+
             String val = getCellText(row, c);
             if (!val.isEmpty()) {
                 Matcher m = numPattern.matcher(val);
@@ -239,9 +260,7 @@ public class ExcelParser {
 
     private int findColumn(Map<String, Integer> colMap, String prefix) {
         for (Map.Entry<String, Integer> entry : colMap.entrySet()) {
-            if (entry.getKey().startsWith(prefix)) {
-                return entry.getValue();
-            }
+            if (entry.getKey().startsWith(prefix)) return entry.getValue();
         }
         return -1;
     }

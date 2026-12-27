@@ -79,7 +79,6 @@ public class Main {
                 statusLabel.setText("Нажми «Сформировать», чтобы сгруппировать по водителям");
             }
         });
-
         btnProcess.addActionListener(e -> {
             if (selectedFiles.isEmpty()) {
                 JOptionPane.showMessageDialog(frame,
@@ -125,6 +124,7 @@ public class Main {
                 RouteMergerService merger = new RouteMergerService();
                 List<File> createdFiles = new ArrayList<>();
                 StringBuilder summaryReport = new StringBuilder("Сформированы маршрутные листы:\n\n");
+                boolean hasMismatch = false;
 
                 for (Map.Entry<String, List<RouteSheet>> entry : driverSheetsMap.entrySet()) {
                     String key = entry.getKey();
@@ -137,9 +137,12 @@ public class Main {
 
                     List<RouteSheet> sortedSheets = new ArrayList<>();
                     List<File> sortedFiles = new ArrayList<>();
+                    double expectedTotal = 0.0;
                     for (int idx : indices) {
-                        sortedSheets.add(sheets.get(idx));
+                        RouteSheet s = sheets.get(idx);
+                        sortedSheets.add(s);
                         sortedFiles.add(files.get(idx));
+                        expectedTotal += s.getOriginalTotal();
                     }
 
                     String safeFileName = merger.buildOutputFileName(sortedSheets);
@@ -154,29 +157,38 @@ public class Main {
                         }
                     }
 
-                    merger.mergeAndSave(sortedSheets, sortedFiles, outputFile);
+                    double actualTotal = merger.mergeAndSave(sortedSheets, sortedFiles, outputFile);
                     createdFiles.add(outputFile);
-                    summaryReport.append("• ").append(outputFile.getName()).append("\n");
+
+                    String checkStatus;
+                    if (expectedTotal > 0 && Math.abs(expectedTotal - actualTotal) > 0.02) {
+                        hasMismatch = true;
+                        checkStatus = String.format(" [⚠️ РАСХОЖДЕНИЕ: в 1С %.2f, у нас %.2f]", expectedTotal, actualTotal);
+                    } else {
+                        checkStatus = String.format(" [✅ Сумма сошлась: %.2f ₽]", actualTotal);
+                    }
+                    summaryReport.append("• ").append(outputFile.getName()).append(checkStatus).append("\n");
                 }
 
-                statusLabel.setText("Готово! Создано файлов: " + createdFiles.size());
+                statusLabel.setText(hasMismatch ? "Внимание: проверьте расхождение сумм!" : "Готово! Все суммы сошлись с 1С");
+                int msgType = hasMismatch ? JOptionPane.WARNING_MESSAGE : JOptionPane.INFORMATION_MESSAGE;
 
                 if (createdFiles.size() == 1) {
                     int openChoice = JOptionPane.showConfirmDialog(frame,
                             summaryReport + "\nОткрыть готовый файл прямо сейчас?",
-                            "Успех", JOptionPane.YES_NO_OPTION);
+                            hasMismatch ? "Внимание" : "Успех", JOptionPane.YES_NO_OPTION, msgType);
                     if (openChoice == JOptionPane.YES_OPTION && Desktop.isDesktopSupported()) {
                         Desktop.getDesktop().open(createdFiles.get(0));
                     }
                 } else {
                     int openFolderChoice = JOptionPane.showConfirmDialog(frame,
                             summaryReport + "\nОткрыть папку с готовыми файлами?",
-                            "Готово (" + createdFiles.size() + " шт.)", JOptionPane.YES_NO_OPTION);
+                            "Готово (" + createdFiles.size() + " шт.)", JOptionPane.YES_NO_OPTION, msgType);
                     if (openFolderChoice == JOptionPane.YES_OPTION && Desktop.isDesktopSupported()) {
                         Desktop.getDesktop().open(targetDir);
                     }
                 }
-            } catch (Exception ex) {
+            } catch (Throwable ex) {
                 statusLabel.setText("Ошибка при обработке!");
                 JOptionPane.showMessageDialog(frame,
                         "Произошла ошибка:\n" + ex.getMessage(),

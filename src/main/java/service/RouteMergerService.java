@@ -48,13 +48,11 @@ public class RouteMergerService {
         String datePart = "";
         if (rawDate != null && !rawDate.isEmpty()) {
             datePart = " " + rawDate.split("\\s+")[0].replaceAll("[\\\\/:*?\"<>|]", ".");
-
         }
         return (numbersPart + driverPart + datePart).trim() + ".xlsx";
     }
-
-    public void mergeAndSave(List<RouteSheet> sheets, List<File> sourceFiles, File outputFile) throws Exception {
-        if (sheets == null || sheets.isEmpty()) return;
+    public double mergeAndSave(List<RouteSheet> sheets, List<File> sourceFiles, File outputFile) throws Exception {
+        if (sheets == null || sheets.isEmpty()) return 0.0;
 
         RouteSheet firstSheet = sheets.get(0);
         StringBuilder titleBuilder = new StringBuilder(firstSheet.getTitle().trim());
@@ -70,6 +68,8 @@ public class RouteMergerService {
         for (RouteSheet s : sheets) {
             addPointsToMap(groupedPoints, s.getPoints());
         }
+
+        double calculatedTotalSum = 0.0;
 
         try (Workbook workbook = new XSSFWorkbook()) {
             Sheet sheet = workbook.createSheet("Маршрутный лист");
@@ -87,36 +87,38 @@ public class RouteMergerService {
                 copyBarcodeFromSource(sourceFiles.get(i), workbook, sheet, i * 4);
             }
 
+            // Шапка документа остаётся без изменений
             CellStyle titleStyle = createStyle(workbook, 13, true, HorizontalAlignment.LEFT, false, false);
             CellStyle metaLabelStyle = createStyle(workbook, 9, false, HorizontalAlignment.LEFT, false, false);
             CellStyle metaValueStyle = createStyle(workbook, 9, true, HorizontalAlignment.LEFT, false, false);
             CellStyle planLabelBorderStyle = createStyle(workbook, 9, false, HorizontalAlignment.LEFT, true, false);
             CellStyle planHeaderStyle = createStyle(workbook, 9, false, HorizontalAlignment.CENTER, true, false);
             CellStyle planTimeStyle = createStyle(workbook, 9, true, HorizontalAlignment.CENTER, true, false);
-            CellStyle headerStyle = createStyle(workbook, 9, true, HorizontalAlignment.CENTER, true, true);
-            CellStyle cellLeftStyle = createStyle(workbook, 8, false, HorizontalAlignment.LEFT, true, true);
-            CellStyle cellCenterStyle = createStyle(workbook, 8, false, HorizontalAlignment.CENTER, true, true);
+
+            // Основной шрифт таблицы поднят до 11 pt
+            CellStyle headerStyle = createStyle(workbook, 11, true, HorizontalAlignment.CENTER, true, true);
+            CellStyle cellLeftStyle = createStyle(workbook, 11, false, HorizontalAlignment.LEFT, true, true);
+            CellStyle cellCenterStyle = createStyle(workbook, 11, false, HorizontalAlignment.CENTER, true, true);
 
             Font regularOrderFont = workbook.createFont();
             regularOrderFont.setFontName(FONT_NAME);
-            regularOrderFont.setFontHeightInPoints((short) 8);
+            regularOrderFont.setFontHeightInPoints((short) 11);
 
             Font boldOrderFont = workbook.createFont();
             boldOrderFont.setFontName(FONT_NAME);
-            boldOrderFont.setFontHeightInPoints((short) 8);
+            boldOrderFont.setFontHeightInPoints((short) 11);
             boldOrderFont.setBold(true);
 
-            CellStyle amountStyle = createStyle(workbook, 8, false, HorizontalAlignment.RIGHT, true, true);
+            CellStyle amountStyle = createStyle(workbook, 11, false, HorizontalAlignment.RIGHT, true, true);
             amountStyle.setDataFormat(workbook.createDataFormat().getFormat("#,##0.00"));
 
-            CellStyle totalLabelStyle = createStyle(workbook, 9, true, HorizontalAlignment.RIGHT, false, false);
-            CellStyle totalValueStyle = createStyle(workbook, 9, true, HorizontalAlignment.RIGHT, true, false);
+            CellStyle totalLabelStyle = createStyle(workbook, 11, true, HorizontalAlignment.RIGHT, false, false);
+            CellStyle totalValueStyle = createStyle(workbook, 11, true, HorizontalAlignment.RIGHT, true, false);
             totalValueStyle.setBorderTop(BorderStyle.MEDIUM);
             totalValueStyle.setBorderBottom(BorderStyle.MEDIUM);
             totalValueStyle.setBorderLeft(BorderStyle.MEDIUM);
             totalValueStyle.setBorderRight(BorderStyle.MEDIUM);
             totalValueStyle.setDataFormat(workbook.createDataFormat().getFormat("#,##0.00"));
-
             int topEmptyRows = Math.max(7, barcodeCount * 4 - 1);
             for (int i = 0; i < topEmptyRows; i++) {
                 Row r = sheet.createRow(i);
@@ -171,7 +173,7 @@ public class RouteMergerService {
             sheet.setRepeatingRows(CellRangeAddress.valueOf(excelHeaderRowNum + ":" + excelHeaderRowNum));
 
             Row headerRow = sheet.createRow(tableStartRow);
-            headerRow.setHeightInPoints(20);
+            headerRow.setHeightInPoints(26);
             String[] headers = {
                     "№", "Адрес", "Дополнительная информация", "Получатель",
                     "Менеджер", "Прим", "Распоряжения", "Согл-ие", "Сумма"
@@ -180,11 +182,11 @@ public class RouteMergerService {
                 setCell(headerRow, i, headers[i], headerStyle);
             }
 
-            int[] colWidths = {1100, 11200, 10800, 8400, 4400, 2200, 9600, 3200, 3800};
+            // Расширенные столбцы под 11-й шрифт (чтобы текст и миллионы не перекрывались)
+            int[] colWidths = {1400, 14500, 14000, 11000, 5800, 2800, 12500, 4200, 5800};
             for (int i = 0; i < colWidths.length; i++) {
                 sheet.setColumnWidth(i, colWidths[i]);
             }
-
             int currentRowIdx = tableStartRow + 1;
             int pointNumber = 1;
 
@@ -217,6 +219,7 @@ public class RouteMergerService {
                     Cell c8 = row.createCell(8);
                     if (item.getAmount() > 0) {
                         c8.setCellValue(item.getAmount());
+                        calculatedTotalSum += item.getAmount();
                     }
                     c8.setCellStyle(amountStyle);
 
@@ -256,7 +259,7 @@ public class RouteMergerService {
             }
 
             Row totalRow = sheet.createRow(currentRowIdx);
-            totalRow.setHeightInPoints(18);
+            totalRow.setHeightInPoints(22);
             setCell(totalRow, 7, "Итого:", totalLabelStyle);
 
             Cell totalValCell = totalRow.createCell(8);
@@ -286,6 +289,7 @@ public class RouteMergerService {
                 workbook.write(fos);
             }
         }
+        return calculatedTotalSum;
     }
 
     private void setOrderCellWithBoldNumber(Row row, int col, String text, CellStyle style, Font regularFont, Font boldFont) {
@@ -326,15 +330,15 @@ public class RouteMergerService {
     }
 
     private float calculateCompactRowHeight(String address, int totalItemsInPoint, DeliveryItem item) {
-        int linesAddInfoTotal = countLines(item.getAdditionalInfo(), 46);
+        int linesAddInfoTotal = countLines(item.getAdditionalInfo(), 43);
         int linesAddInfoPerRow = Math.max(1, (int) Math.ceil((double) linesAddInfoTotal / totalItemsInPoint));
-        int linesAddrTotal = countLines(address, 48);
+        int linesAddrTotal = countLines(address, 45);
         int linesAddrPerRow = Math.max(1, (int) Math.ceil((double) linesAddrTotal / totalItemsInPoint));
-        int linesRecip = countLines(item.getRecipient(), 35);
-        int linesOrder = countLines(item.getOrderNumber(), 32);
+        int linesRecip = countLines(item.getRecipient(), 34);
+        int linesOrder = countLines(item.getOrderNumber(), 38);
 
         int maxLines = Math.max(1, Math.max(linesAddInfoPerRow, Math.max(linesAddrPerRow, Math.max(linesRecip, linesOrder))));
-        return maxLines * 11.2f + 4.5f;
+        return maxLines * 14.8f + 6.0f;
     }
 
     private int countLines(String text, int charsPerLine) {
@@ -394,4 +398,3 @@ public class RouteMergerService {
         return style;
     }
 }
-

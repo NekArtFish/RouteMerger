@@ -117,7 +117,7 @@ public class Main {
         lblWarehouseStatus.setFont(new Font("Segoe UI", Font.BOLD, 11));
         updateWarehouseBadge(txtWarehouse.getText());
 
-        JButton btnFindMap = new JButton("📍 Проверить");
+        JButton btnFindMap = new JButton("Проверить");
         btnFindMap.setFont(new Font("Segoe UI", Font.PLAIN, 11));
 
         whRightPanel.add(lblWarehouseStatus);
@@ -212,7 +212,7 @@ public class Main {
         panel.add(chkStripDocWords, gbc);
 
         gbc.gridy = 7;
-        JCheckBox chkDirectPrint = new JCheckBox("🖨️ Сразу отправить на принтер после сохранения", false);
+        JCheckBox chkDirectPrint = new JCheckBox("Сразу отправить на принтер после сохранения", false);
         chkDirectPrint.setFont(new Font("Segoe UI", Font.PLAIN, 12));
         panel.add(chkDirectPrint, gbc);
 
@@ -465,10 +465,10 @@ public class Main {
     private static void updateWarehouseBadge(String address) {
         if (lblWarehouseStatus == null) return;
         if (RouteOptimizer.isWarehouseConfirmed(address)) {
-            lblWarehouseStatus.setText("✔ Подтверждён");
+            lblWarehouseStatus.setText("Подтверждён");
             lblWarehouseStatus.setForeground(new Color(46, 125, 50));
         } else {
-            lblWarehouseStatus.setText("! Не проверен");
+            lblWarehouseStatus.setText("Не проверен");
             lblWarehouseStatus.setForeground(new Color(216, 67, 21));
         }
     }

@@ -47,6 +47,7 @@ public class RouteOptimizer {
         }
         return found;
     }
+
     public static boolean isWarehouseConfirmed(String input) {
         if (input == null || input.trim().isEmpty()) return false;
         String trimmed = input.trim();
@@ -56,7 +57,6 @@ public class RouteOptimizer {
         loadCache();
         return getCachedCoords(trimmed) != null;
     }
-
     public static String buildYandexMultiRouteUrl(List<RoutePoint> orderedPoints, String warehouseInput) {
         loadCache();
         List<String> routeWaypoints = new ArrayList<>();
@@ -85,7 +85,6 @@ public class RouteOptimizer {
                 }
             } else {
                 String cleanAddr = cleanAddressForMap(effAddr);
-                // Отсекаем пустые или слишком короткие обрывки (меньше 5 символов), чтобы не ставить "Санкт-Петербург" в центр
                 if (cleanAddr.length() >= 5 && !cleanAddr.equalsIgnoreCase("санкт-петербург")) {
                     String low = cleanAddr.toLowerCase();
                     String fullAddr = (low.contains("санкт-петербург") || low.contains("ленинград") || low.contains("обл"))
@@ -97,7 +96,6 @@ public class RouteOptimizer {
                     }
                 }
             }
-
         }
         saveCache();
 
@@ -105,8 +103,6 @@ public class RouteOptimizer {
         return "https://" + "yandex.ru/maps/2/saint-petersburg/?mode=routes&rtext="
                 + String.join("~", routeWaypoints) + "&rtt=auto";
     }
-
-
     public static List<RoutePoint> optimize(List<RoutePoint> points, boolean optimizeByArea,
                                             boolean prioritizeDeadlines, String warehouseInput) {
         List<RoutePoint> remaining = new ArrayList<>(points);
@@ -114,8 +110,8 @@ public class RouteOptimizer {
             return remaining;
         }
 
-        double curLat = 59.8650;
-        double curLon = 30.2580;
+        double curLat = 59.8568;
+        double curLon = 30.2699;
 
         if (optimizeByArea) {
             loadCache();
@@ -172,31 +168,8 @@ public class RouteOptimizer {
             }
         }
 
-        // 1. Первичная сборка ближайшего соседа от последней точки
-        List<RoutePoint> chain = new ArrayList<>();
-        double walkLat = curLat;
-        double walkLon = curLon;
-        List<RoutePoint> pool = new ArrayList<>(geoPoints);
-        while (!pool.isEmpty()) {
-            RoutePoint best = null;
-            double bestDist = Double.MAX_VALUE;
-            for (RoutePoint cand : pool) {
-                double[] c = getCachedCoords(getEffectiveAddress(cand));
-                double d = calcDistanceKm(walkLat, walkLon, c[0], c[1]);
-                if (d < bestDist) {
-                    bestDist = d;
-                    best = cand;
-                }
-            }
-            chain.add(best);
-            pool.remove(best);
-            double[] c = getCachedCoords(getEffectiveAddress(best));
-            walkLat = c[0];
-            walkLon = c[1];
-        }
-
-        // 2. Развязывание петель и возвратов (2-opt для открытого маршрута)
-        applyTwoOpt(chain, curLat, curLon);
+        List<RoutePoint> chain = new ArrayList<>(geoPoints);
+        optimizeChainLikeYandex(chain, curLat, curLon);
 
         List<RoutePoint> result = new ArrayList<>(urgent);
         result.addAll(chain);
@@ -204,36 +177,164 @@ public class RouteOptimizer {
         result.addAll(sdekPoints);
         return result;
     }
+    private static double[][] fetchRoadDistanceMatrix(double startLat, double startLon, List<RoutePoint> route) {
+        try {
+            List<String> coords = new ArrayList<>();
+            coords.add(String.format(Locale.US, "%.6f,%.6f", startLon, startLat));
+            for (RoutePoint p : route) {
+                double[] c = getCachedCoords(getEffectiveAddress(p));
+                if (c == null) return null;
+                coords.add(String.format(Locale.US, "%.6f,%.6f", c[1], c[0]));
+            }
 
-    private static void applyTwoOpt(List<RoutePoint> route, double startLat, double startLon) {
+            String url = "https://" + "router.project-osrm.org/table/v1/driving/"
+                    + String.join(";", coords) + "?annotations=duration";
+
+            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .header("User-Agent", "RouteMergerApp/1.4")
+                    .timeout(Duration.ofSeconds(6))
+                    .GET()
+                    .build();
+
+            HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() != 200) return null;
+
+            String body = resp.body();
+            int durIdx = body.indexOf("\"durations\"");
+            if (durIdx < 0) return null;
+
+            String sub = body.substring(durIdx);
+            int startArr = sub.indexOf("[[");
+            int endArr = sub.indexOf("]]");
+            if (startArr < 0 || endArr < 0) return null;
+
+            String matrixStr = sub.substring(startArr + 2, endArr);
+            String[] rows = matrixStr.split("\\],\\s*\\[");
+            int size = coords.size();
+            if (rows.length != size) return null;
+
+            double[][] matrix = new double[size][size];
+            for (int r = 0; r < size; r++) {
+                String[] vals = rows[r].split(",");
+                if (vals.length != size) return null;
+                for (int c = 0; c < size; c++) {
+                    String v = vals[c].trim();
+                    matrix[r][c] = "null".equals(v) ? 999999.0 : Double.parseDouble(v);
+                }
+            }
+            return matrix;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static double getStepCost(int fromNode, int toNode, double[][] roadMatrix,
+                                      double startLat, double startLon, List<RoutePoint> route) {
+        if (roadMatrix != null) {
+            return roadMatrix[fromNode][toNode];
+        }
+        double[] c1 = (fromNode == 0) ? new double[]{startLat, startLon} : getCachedCoords(getEffectiveAddress(route.get(fromNode - 1)));
+        double[] c2 = (toNode == 0) ? new double[]{startLat, startLon} : getCachedCoords(getEffectiveAddress(route.get(toNode - 1)));
+        return calcDistanceKm(c1[0], c1[1], c2[0], c2[1]);
+    }
+    private static void optimizeChainLikeYandex(List<RoutePoint> route, double startLat, double startLon) {
         int n = route.size();
         if (n < 3) return;
+
+        double[][] roadMatrix = fetchRoadDistanceMatrix(startLat, startLon, route);
+        List<Integer> order = new ArrayList<>();
+        for (int idx = 1; idx <= n; idx++) order.add(idx);
+
+        List<Integer> unvisited = new ArrayList<>(order);
+        order.clear();
+        int curNode = 0;
+        while (!unvisited.isEmpty()) {
+            int bestNode = -1;
+            double bestVal = Double.MAX_VALUE;
+            for (int cand : unvisited) {
+                double cost = getStepCost(curNode, cand, roadMatrix, startLat, startLon, route);
+                if (cost < bestVal) {
+                    bestVal = cost;
+                    bestNode = cand;
+                }
+            }
+            order.add(bestNode);
+            unvisited.remove(Integer.valueOf(bestNode));
+            curNode = bestNode;
+        }
+
+        double eps = (roadMatrix != null) ? 5.0 : 0.02;
         boolean improved = true;
         while (improved) {
             improved = false;
             for (int i = 0; i < n - 1; i++) {
-                double[] prevC = (i == 0) ? new double[]{startLat, startLon} : getCachedCoords(getEffectiveAddress(route.get(i - 1)));
-                double[] iC = getCachedCoords(getEffectiveAddress(route.get(i)));
+                int prevNode = (i == 0) ? 0 : order.get(i - 1);
+                int iNode = order.get(i);
                 for (int k = i + 1; k < n; k++) {
-                    double[] kC = getCachedCoords(getEffectiveAddress(route.get(k)));
-                    double[] nextC = (k + 1 < n) ? getCachedCoords(getEffectiveAddress(route.get(k + 1))) : null;
+                    int kNode = order.get(k);
+                    int nextNode = (k + 1 < n) ? order.get(k + 1) : -1;
 
-                    double before = calcDistanceKm(prevC[0], prevC[1], iC[0], iC[1])
-                            + (nextC != null ? calcDistanceKm(kC[0], kC[1], nextC[0], nextC[1]) : 0.0);
-                    double after = calcDistanceKm(prevC[0], prevC[1], kC[0], kC[1])
-                            + (nextC != null ? calcDistanceKm(iC[0], iC[1], nextC[0], nextC[1]) : 0.0);
+                    double before = getStepCost(prevNode, iNode, roadMatrix, startLat, startLon, route)
+                            + (nextNode != -1 ? getStepCost(kNode, nextNode, roadMatrix, startLat, startLon, route) : 0.0);
+                    double after = getStepCost(prevNode, kNode, roadMatrix, startLat, startLon, route)
+                            + (nextNode != -1 ? getStepCost(iNode, nextNode, roadMatrix, startLat, startLon, route) : 0.0);
 
-                    if (after + 0.05 < before) {
-                        Collections.reverse(route.subList(i, k + 1));
+                    if (after + eps < before) {
+                        Collections.reverse(order.subList(i, k + 1));
                         improved = true;
                         break;
                     }
                 }
                 if (improved) break;
             }
+            if (improved) continue;
+
+            for (int i = 0; i < n; i++) {
+                int prevI = (i == 0) ? 0 : order.get(i - 1);
+                int currI = order.get(i);
+                int nextI = (i + 1 < n) ? order.get(i + 1) : -1;
+
+                double removeGain = getStepCost(prevI, currI, roadMatrix, startLat, startLon, route)
+                        + (nextI != -1 ? getStepCost(currI, nextI, roadMatrix, startLat, startLon, route)
+                        - getStepCost(prevI, nextI, roadMatrix, startLat, startLon, route) : 0.0);
+
+                int bestPos = -1;
+                double bestDelta = eps;
+
+                for (int j = 0; j <= n; j++) {
+                    if (j == i || j == i + 1) continue;
+                    int prevJ = (j == 0) ? 0 : order.get(j - 1);
+                    int nextJ = (j < n) ? order.get(j) : -1;
+
+                    double insertCost = getStepCost(prevJ, currI, roadMatrix, startLat, startLon, route)
+                            + (nextJ != -1 ? getStepCost(currI, nextJ, roadMatrix, startLat, startLon, route)
+                            - getStepCost(prevJ, nextJ, roadMatrix, startLat, startLon, route) : 0.0);
+
+                    double delta = removeGain - insertCost;
+                    if (delta > bestDelta) {
+                        bestDelta = delta;
+                        bestPos = j;
+                    }
+                }
+
+                if (bestPos != -1) {
+                    int moved = order.remove(i);
+                    int targetIdx = (bestPos > i) ? bestPos - 1 : bestPos;
+                    order.add(targetIdx, moved);
+                    improved = true;
+                    break;
+                }
+            }
+        }
+
+        List<RoutePoint> snapshot = new ArrayList<>(route);
+        route.clear();
+        for (int nodeIdx : order) {
+            route.add(snapshot.get(nodeIdx - 1));
         }
     }
-
     private static String getEffectiveAddress(RoutePoint point) {
         for (DeliveryItem item : point.getItems()) {
             String info = item.getAdditionalInfo();
@@ -301,6 +402,7 @@ public class RouteOptimizer {
         resolveCoordinates(trimmed);
         return getCachedCoords(trimmed);
     }
+
     public static String resolvePrettyAddress(String input) {
         if (input == null || input.trim().isEmpty()) return null;
         String trimmed = input.trim();
@@ -317,7 +419,7 @@ public class RouteOptimizer {
                 HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
                 HttpRequest req = HttpRequest.newBuilder()
                         .uri(URI.create(url))
-                        .header("User-Agent", "RouteMergerApp/1.4 (contact@routemerger.local)")
+                        .header("User-Agent", "RouteMergerApp/1.4")
                         .timeout(Duration.ofSeconds(5))
                         .GET()
                         .build();
@@ -392,11 +494,19 @@ public class RouteOptimizer {
 
         double[] coords = queryNominatimStrict(clean);
         if (coords == null) {
-            // Пробуем упрощённый запрос: убираем корпус/строение (например "58 к. 1" -> "58")
             String simplified = clean.replaceAll("(?iu)[,\\s]+(?:к|корп|корпус|стр|строение)\\.?\\s*\\d+[а-яa-z0-9]*", "").trim();
             if (!simplified.equalsIgnoreCase(clean)) {
                 coords = queryNominatimStrict(simplified);
             }
+        }
+        if (coords == null) {
+            String streetOnly = clean.replaceAll("[,\\s]+(?:д|дом)?\\.?\\s*\\d+[а-яa-z0-9/\\-]*$", "").trim();
+            if (!streetOnly.isEmpty() && !streetOnly.equalsIgnoreCase(clean)) {
+                coords = queryNominatimStrict(streetOnly);
+            }
+        }
+        if (coords == null) {
+            coords = queryPhotonSpb(clean);
         }
         if (coords != null) {
             GEO_CACHE.put(key, coords);
@@ -423,7 +533,7 @@ public class RouteOptimizer {
             HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(url))
-                    .header("User-Agent", "RouteMergerApp/1.4 (contact@routemerger.local)")
+                    .header("User-Agent", "RouteMergerApp/1.4")
                     .timeout(Duration.ofSeconds(5))
                     .GET()
                     .build();
@@ -432,9 +542,8 @@ public class RouteOptimizer {
             Thread.sleep(650);
             if (resp.statusCode() == 200) {
                 String body = resp.body();
-                // Отсекаем общие центры города/острова, если не найден конкретный дом/улица
                 if (body.contains("\"addresstype\":\"city\"") || body.contains("\"addresstype\":\"suburb\"")
-                        || body.contains("\"class\":\"boundary\"")) {
+                        || body.contains("\"addresstype\":\"island\"") || body.contains("\"class\":\"boundary\"")) {
                     return null;
                 }
                 Matcher latM = Pattern.compile("\"lat\":\"([0-9.-]+)\"").matcher(body);
@@ -448,22 +557,55 @@ public class RouteOptimizer {
         return null;
     }
 
+    private static double[] queryPhotonSpb(String cleanAddr) {
+        try {
+            String q = cleanAddr.toLowerCase().contains("санкт-петербург") ? cleanAddr : "Санкт-Петербург " + cleanAddr;
+            String encoded = URLEncoder.encode(q.replace(",", " ").replaceAll("\\s+", " ").trim(), StandardCharsets.UTF_8);
+            String host = "https://" + "photon." + "komoot.io";
+            String url = host + "/api/?q=" + encoded + "&lat=59.9386&lon=30.3141&limit=1";
 
+            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(url))
+                    .header("User-Agent", "RouteMergerApp/1.4")
+                    .timeout(Duration.ofSeconds(5))
+                    .GET()
+                    .build();
+
+            HttpResponse<String> resp = client.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() == 200) {
+                String body = resp.body();
+                Matcher m = Pattern.compile("\"coordinates\"\\s*:\\s*\\[\\s*([0-9.-]+)\\s*,\\s*([0-9.-]+)\\s*\\]").matcher(body);
+                if (m.find()) {
+                    double lon = Double.parseDouble(m.group(1));
+                    double lat = Double.parseDouble(m.group(2));
+                    if (lat >= 58.0 && lat <= 61.5 && lon >= 27.0 && lon <= 35.0) {
+                        return new double[]{lat, lon};
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
 
     private static String cleanAddressForMap(String raw) {
         if (raw == null) return "";
         String s = raw.replaceAll("\\b\\d{6}\\b", "")
-                .replaceAll("(?iu)вн\\.тер\\.г\\.[^,]+,", "")
-                .replaceAll("(?iu)муниципальный\\s+округ[^,]+,", "")
-                .replaceAll("(?iu)\\bул\\s+(?=[А-ЯЁ])", "улица ")
-                .replaceAll("(?iu)\\bпр\\s+(?=[А-ЯЁ])", "проспект ")
+                .replaceAll("(?iu).*муниципальный\\s+округ\\s+(?:№\\s*\\d+|[^,]+),\\s*", "")
+                .replaceAll("(?iu)вн\\.тер\\.\\s*г\\.[^,]+,", "")
+                .replaceAll("(?iu)\\bул\\.+\\s*(?=[А-ЯЁ])", "улица ")
+                .replaceAll("(?iu)\\bпр-кт\\s+|\\bпр\\.+\\s*(?=[А-ЯЁ])", "проспект ")
                 .replaceAll("(?iu),\\s*(помещ|пом|ч\\.п|ч\\.к|ком|кв|офис|лит|литера|павильон|участок|магазин)\\.?.*$", "")
                 .replaceAll("\\s+", " ")
                 .trim();
         if (s.startsWith(",")) s = s.substring(1).trim();
+
+        if (raw.toLowerCase().contains("лахта") && s.toLowerCase().contains("морская")) {
+            s = "Ольгино, " + s;
+        }
         return s;
     }
-
 
     private static double calcDistanceKm(double lat1, double lon1, double lat2, double lon2) {
         double r = 6371.0;

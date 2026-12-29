@@ -204,12 +204,6 @@ public class ExcelParser {
         List<Double> result = new ArrayList<>();
         if (colAmount < 0 || row == null) return result;
 
-        Pattern numPattern = Pattern.compile(
-                "(?:\\b\\d{1,3}[\\s\\u00A0]+\\d{3}[\\s\\u00A0]+\\d{3}(?:[.,]\\d+)?\\b(?![\\s\\u00A0]+\\d{3})" +
-                        "|\\b\\d{1,3}[\\s\\u00A0]+\\d{3}(?:[.,]\\d+)?\\b" +
-                        "|\\b\\d+(?:[.,]\\d+)?\\b)"
-        );
-
         for (int c = colAmount; c < row.getLastCellNum(); c++) {
             Cell cell = row.getCell(c);
             if (cell == null) continue;
@@ -227,18 +221,72 @@ public class ExcelParser {
 
             String val = getCellText(row, c);
             if (!val.isEmpty()) {
-                Matcher m = numPattern.matcher(val);
-                while (m.find()) {
-                    String cleaned = m.group().replaceAll("[\\s\\u00A0]", "").replace(",", ".");
-                    try {
-                        result.add(Double.parseDouble(cleaned));
-                    } catch (NumberFormatException ignored) {
-                    }
+                for (String line : val.split("[\\n\\r]+")) {
+                    parseTokensInLine(line.trim(), result);
                 }
             }
         }
         return result;
     }
+
+    private void parseTokensInLine(String line, List<Double> out) {
+        if (line.isEmpty()) return;
+        String[] tokens = line.split("[\\s\\u00A0]+");
+        StringBuilder currentNum = new StringBuilder();
+        int spaceGroups = 0;
+        boolean hasDecimal = false;
+
+        for (String tok : tokens) {
+            if (!tok.matches("\\d+(?:[.,]\\d{1,2})?")) {
+                flushNumber(currentNum, out);
+                spaceGroups = 0;
+                hasDecimal = false;
+                continue;
+            }
+
+            boolean tokHasDecimal = tok.contains(",") || tok.contains(".");
+            String intPart = tokHasDecimal ? tok.split("[.,]")[0] : tok;
+
+            if (currentNum.length() == 0) {
+                currentNum.append(tok);
+                hasDecimal = tokHasDecimal;
+            } else if (!hasDecimal && intPart.length() == 3 && spaceGroups < 2) {
+                // Проверяем: если уже есть 1 пробел (например "45 695") и следом идёт "531" (> 15 млн),
+                // то это не 45 миллионов, а два отдельных числа ("45 695" и "531 ...")!
+                if (spaceGroups == 1) {
+                    double testVal = Double.parseDouble(currentNum.toString().replace(",", ".") + intPart);
+                    if (testVal > 15_000_000.0) {
+                        flushNumber(currentNum, out);
+                        currentNum.append(tok);
+                        spaceGroups = 0;
+                        hasDecimal = tokHasDecimal;
+                        continue;
+                    }
+                }
+                currentNum.append(tok);
+                spaceGroups++;
+                if (tokHasDecimal) hasDecimal = true;
+            } else {
+                flushNumber(currentNum, out);
+                currentNum.append(tok);
+                spaceGroups = 0;
+                hasDecimal = tokHasDecimal;
+            }
+        }
+        flushNumber(currentNum, out);
+    }
+
+    private void flushNumber(StringBuilder sb, List<Double> out) {
+        if (sb.length() == 0) return;
+        try {
+            double val = Double.parseDouble(sb.toString().replace(",", "."));
+            if (val != 0.0) out.add(val);
+        } catch (NumberFormatException ignored) {
+        }
+        sb.setLength(0);
+    }
+
+
 
     private String getCellText(Row row, int colIndex) {
         if (colIndex < 0 || row == null) return "";

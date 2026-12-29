@@ -5,9 +5,12 @@ import model.RoutePoint;
 import model.RouteSheet;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.ss.util.CellRangeAddress;
+import org.apache.poi.ss.util.CellReference;
 import org.apache.poi.ss.util.RegionUtil;
 import org.apache.poi.xssf.usermodel.XSSFRichTextString;
+import org.apache.poi.xssf.usermodel.XSSFSheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.openxmlformats.schemas.spreadsheetml.x2006.main.STSheetViewType;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -15,6 +18,7 @@ import java.io.FileOutputStream;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -22,6 +26,23 @@ import java.util.regex.Pattern;
 public class RouteMergerService {
 
     private static final String FONT_NAME = "Arial";
+
+    public static class MergeResult {
+        public final double totalSum;
+        public final double cashOnDeliverySum;
+        public final boolean slightlyOverOnePage;
+        public final String yandexMapUrl;
+        public final List<String> rowAuditLines;
+
+        public MergeResult(double totalSum, double cashOnDeliverySum, boolean slightlyOverOnePage,
+                           String yandexMapUrl, List<String> rowAuditLines) {
+            this.totalSum = totalSum;
+            this.cashOnDeliverySum = cashOnDeliverySum;
+            this.slightlyOverOnePage = slightlyOverOnePage;
+            this.yandexMapUrl = yandexMapUrl;
+            this.rowAuditLines = rowAuditLines;
+        }
+    }
 
     public String buildOutputFileName(List<RouteSheet> sheets) {
         if (sheets == null || sheets.isEmpty()) return "Маршрутный_лист.xlsx";
@@ -34,9 +55,7 @@ public class RouteMergerService {
             Matcher m = p.matcher(s.getTitle());
             while (m.find()) {
                 String num = m.group(1);
-                if (!routeNumbers.contains(num)) {
-                    routeNumbers.add(num);
-                }
+                if (!routeNumbers.contains(num)) routeNumbers.add(num);
             }
         }
         String numbersPart = routeNumbers.isEmpty() ? "" : "(" + String.join(", ", routeNumbers) + ") ";
@@ -51,10 +70,14 @@ public class RouteMergerService {
         }
         return (numbersPart + driverPart + datePart).trim() + ".xlsx";
     }
-    public double mergeAndSave(List<RouteSheet> sheets, List<File> sourceFiles, File outputFile,
-                               boolean optimizeRoute, boolean prioritizeDeadlines,
-                               String warehouseAddress) throws Exception {
-        if (sheets == null || sheets.isEmpty()) return 0.0;
+    public MergeResult mergeAndSave(List<RouteSheet> sheets, List<File> sourceFiles, File outputFile,
+                                    boolean optimizeRoute, boolean prioritizeDeadlines,
+                                    String warehouseAddress, int headerFontSize, int tableFontSize,
+                                    String density, boolean pageLayoutView,
+                                    boolean stripDocPrefix, boolean fitToOnePage) throws Exception {
+        if (sheets == null || sheets.isEmpty()) {
+            return new MergeResult(0.0, 0.0, false, null, new ArrayList<>());
+        }
 
         RouteSheet firstSheet = sheets.get(0);
         StringBuilder titleBuilder = new StringBuilder(firstSheet.getTitle().trim());
@@ -74,50 +97,105 @@ public class RouteMergerService {
         List<RoutePoint> finalPoints = RouteOptimizer.optimize(
                 new ArrayList<>(groupedPoints.values()), optimizeRoute, prioritizeDeadlines, warehouseAddress
         );
+        String yandexMapUrl = RouteOptimizer.buildYandexMultiRouteUrl(finalPoints, warehouseAddress);
 
+        boolean hasAnyNote = false;
+        int maxManagerLen = 8;
+        int maxAgreementLen = 7;
+
+        for (RoutePoint pt : finalPoints) {
+            for (DeliveryItem it : pt.getItems()) {
+                if (it.getNote() != null && !it.getNote().trim().isEmpty()) hasAnyNote = true;
+                if (it.getManager() != null) {
+                    for (String line : it.getManager().split("\\n")) {
+                        maxManagerLen = Math.max(maxManagerLen, line.trim().length());
+                    }
+                }
+                if (it.getAgreement() != null) {
+                    for (String line : it.getAgreement().split("\\n")) {
+                        maxAgreementLen = Math.max(maxAgreementLen, line.trim().length());
+                    }
+                }
+            }
+        }
+
+        boolean showNoteCol = hasAnyNote;
+        List<String> headerList = new ArrayList<>();
+        headerList.add("№");
+        headerList.add("Адрес");
+        headerList.add("Дополнительная информация");
+        headerList.add("Получатель");
+        int idxManager = headerList.size();
+        headerList.add("Менеджер");
+        int idxNote = showNoteCol ? headerList.size() : -1;
+        if (showNoteCol) headerList.add("Прим");
+        int idxOrder = headerList.size();
+        headerList.add("Распоряжения");
+        int idxAgreement = headerList.size();
+        headerList.add("Согл-ие");
+        int idxAmount = headerList.size();
+        headerList.add("Сумма");
+        int idxCheck = headerList.size();
+        headerList.add("✓");
+        int lastColIdx = headerList.size() - 1;
         double calculatedTotalSum = 0.0;
+        double cashOnDeliverySum = 0.0;
+        List<String> rowAuditLines = new ArrayList<>();
 
         try (Workbook workbook = new XSSFWorkbook()) {
             Sheet sheet = workbook.createSheet("Маршрутный лист");
+            sheet.getPrintSetup().setPaperSize(PrintSetup.A4_PAPERSIZE);
             sheet.getPrintSetup().setLandscape(true);
-            sheet.setFitToPage(true);
-            sheet.getPrintSetup().setFitWidth((short) 1);
 
-            sheet.setMargin(Sheet.LeftMargin, 0.25);
-            sheet.setMargin(Sheet.RightMargin, 0.25);
-            sheet.setMargin(Sheet.TopMargin, 0.25);
-            sheet.setMargin(Sheet.BottomMargin, 0.25);
+            if (pageLayoutView && sheet instanceof XSSFSheet) {
+                XSSFSheet xSheet = (XSSFSheet) sheet;
+                if (xSheet.getCTWorksheet().getSheetViews() != null
+                        && xSheet.getCTWorksheet().getSheetViews().sizeOfSheetViewArray() > 0) {
+                    xSheet.getCTWorksheet().getSheetViews().getSheetViewArray(0)
+                            .setView(STSheetViewType.PAGE_LAYOUT);
+                }
+            }
+
+            sheet.setMargin(Sheet.LeftMargin, 0.15);
+            sheet.setMargin(Sheet.RightMargin, 0.15);
+            sheet.setMargin(Sheet.TopMargin, 0.15);
+            sheet.setMargin(Sheet.BottomMargin, 0.15);
 
             int barcodeCount = (sourceFiles != null) ? sourceFiles.size() : 0;
             for (int i = 0; i < barcodeCount; i++) {
-                copyBarcodeFromSource(sourceFiles.get(i), workbook, sheet, i * 4);
+                copyBarcodeFromSource(sourceFiles.get(i), workbook, sheet, i * 4, Math.max(4, lastColIdx - 2), lastColIdx + 1);
             }
 
-            CellStyle titleStyle = createStyle(workbook, 13, true, HorizontalAlignment.LEFT, false, false);
-            CellStyle metaLabelStyle = createStyle(workbook, 9, false, HorizontalAlignment.LEFT, false, false);
-            CellStyle metaValueStyle = createStyle(workbook, 9, true, HorizontalAlignment.LEFT, false, false);
-            CellStyle planLabelBorderStyle = createStyle(workbook, 9, false, HorizontalAlignment.LEFT, true, false);
-            CellStyle planHeaderStyle = createStyle(workbook, 9, false, HorizontalAlignment.CENTER, true, false);
-            CellStyle planTimeStyle = createStyle(workbook, 9, true, HorizontalAlignment.CENTER, true, false);
+            int indent = "Компактно".equals(density) ? 0 : 1;
 
-            CellStyle headerStyle = createStyle(workbook, 11, true, HorizontalAlignment.CENTER, true, true);
-            CellStyle cellLeftStyle = createStyle(workbook, 11, false, HorizontalAlignment.LEFT, true, true);
-            CellStyle cellCenterStyle = createStyle(workbook, 11, false, HorizontalAlignment.CENTER, true, true);
+            CellStyle titleStyle = createStyle(workbook, headerFontSize + 3, true, HorizontalAlignment.LEFT, false, false, 0);
+            CellStyle metaLabelStyle = createStyle(workbook, headerFontSize, false, HorizontalAlignment.LEFT, false, false, 0);
+            CellStyle metaValueStyle = createStyle(workbook, headerFontSize, true, HorizontalAlignment.LEFT, false, false, 0);
+            CellStyle planLabelBorderStyle = createStyle(workbook, headerFontSize, false, HorizontalAlignment.LEFT, true, false, 1);
+            CellStyle planHeaderStyle = createStyle(workbook, headerFontSize, true, HorizontalAlignment.CENTER, true, false, 0);
+            CellStyle planTimeStyle = createStyle(workbook, headerFontSize, true, HorizontalAlignment.CENTER, true, false, 0);
 
-            Font regularOrderFont = workbook.createFont();
-            regularOrderFont.setFontName(FONT_NAME);
-            regularOrderFont.setFontHeightInPoints((short) 11);
+            CellStyle headerStyle = createStyle(workbook, tableFontSize, true, HorizontalAlignment.CENTER, true, true, 0);
+            CellStyle cellLeftStyle = createStyle(workbook, tableFontSize, false, HorizontalAlignment.LEFT, true, true, indent);
+            CellStyle cellCenterStyle = createStyle(workbook, tableFontSize, false, HorizontalAlignment.CENTER, true, true, 0);
+            CellStyle pointNumStyle = createStyle(workbook, tableFontSize + 1, true, HorizontalAlignment.CENTER, true, true, 0);
+            CellStyle checkBoxStyle = createStyle(workbook, tableFontSize + 5, false, HorizontalAlignment.CENTER, true, true, 0);
 
-            Font boldOrderFont = workbook.createFont();
-            boldOrderFont.setFontName(FONT_NAME);
-            boldOrderFont.setFontHeightInPoints((short) 11);
-            boldOrderFont.setBold(true);
+            Font regularTableFont = workbook.createFont();
+            regularTableFont.setFontName(FONT_NAME);
+            regularTableFont.setFontHeightInPoints((short) tableFontSize);
 
-            CellStyle amountStyle = createStyle(workbook, 11, false, HorizontalAlignment.RIGHT, true, true);
+            Font boldTableFont = workbook.createFont();
+            boldTableFont.setFontName(FONT_NAME);
+            boldTableFont.setFontHeightInPoints((short) tableFontSize);
+            boldTableFont.setBold(true);
+
+            CellStyle amountStyle = createStyle(workbook, tableFontSize, true, HorizontalAlignment.RIGHT, true, true, 0);
             amountStyle.setDataFormat(workbook.createDataFormat().getFormat("#,##0.00"));
 
-            CellStyle totalLabelStyle = createStyle(workbook, 11, true, HorizontalAlignment.RIGHT, false, false);
-            CellStyle totalValueStyle = createStyle(workbook, 11, true, HorizontalAlignment.RIGHT, true, false);
+            CellStyle codInlineStyle = createStyle(workbook, tableFontSize + 1, true, HorizontalAlignment.RIGHT, false, false, 0);
+            CellStyle totalLabelStyle = createStyle(workbook, tableFontSize + 1, true, HorizontalAlignment.RIGHT, false, false, 0);
+            CellStyle totalValueStyle = createStyle(workbook, tableFontSize + 1, true, HorizontalAlignment.RIGHT, true, false, 0);
             totalValueStyle.setBorderTop(BorderStyle.MEDIUM);
             totalValueStyle.setBorderBottom(BorderStyle.MEDIUM);
             totalValueStyle.setBorderLeft(BorderStyle.MEDIUM);
@@ -129,46 +207,49 @@ public class RouteMergerService {
                 r.setHeightInPoints((i % 4 == 3) ? 12 : 15);
             }
 
+            float metaRowHeight = Math.max(15f, headerFontSize * 1.55f);
+
             int titleRowIdx = topEmptyRows;
             Row titleRow = sheet.createRow(titleRowIdx);
-            titleRow.setHeightInPoints(21);
+            titleRow.setHeightInPoints((headerFontSize + 3) * 1.65f);
             Cell titleCell = titleRow.createCell(0);
             titleCell.setCellValue(mergedTitle);
             titleCell.setCellStyle(titleStyle);
-            CellRangeAddress titleRegion = new CellRangeAddress(titleRowIdx, titleRowIdx, 0, 8);
+            CellRangeAddress titleRegion = new CellRangeAddress(titleRowIdx, titleRowIdx, 0, lastColIdx);
             sheet.addMergedRegion(titleRegion);
             RegionUtil.setBorderBottom(BorderStyle.MEDIUM, titleRegion, sheet);
 
             sheet.createRow(titleRowIdx + 1).setHeightInPoints(4);
 
             Row rMeta1 = sheet.createRow(titleRowIdx + 2);
-            rMeta1.setHeightInPoints(14);
+            rMeta1.setHeightInPoints(metaRowHeight);
             setCell(rMeta1, 0, "Транспорт:", metaLabelStyle);
             sheet.addMergedRegion(new CellRangeAddress(titleRowIdx + 2, titleRowIdx + 2, 0, 1));
             setCell(rMeta1, 2, firstSheet.getTransport(), metaValueStyle);
             setCell(rMeta1, 3, "Приоритет:", metaLabelStyle);
             setCell(rMeta1, 4, "Средний", metaValueStyle);
-            setCell(rMeta1, 7, "План", planHeaderStyle);
-            setCell(rMeta1, 8, "Факт", planHeaderStyle);
+            setCell(rMeta1, idxAmount - 1, "План", planHeaderStyle);
+            setCell(rMeta1, idxAmount, "Факт", planHeaderStyle);
 
             Row rMeta2 = sheet.createRow(titleRowIdx + 3);
-            rMeta2.setHeightInPoints(14);
+            rMeta2.setHeightInPoints(metaRowHeight);
             setCell(rMeta2, 0, "Водитель:", metaLabelStyle);
             sheet.addMergedRegion(new CellRangeAddress(titleRowIdx + 3, titleRowIdx + 3, 0, 1));
             setCell(rMeta2, 2, firstSheet.getDriver(), metaValueStyle);
             setCell(rMeta2, 3, "Экспедитор:", metaLabelStyle);
-            setCell(rMeta2, 6, "Начало рейса:", planLabelBorderStyle);
-            setCell(rMeta2, 7, firstSheet.getStartTime(), planTimeStyle);
-            setCell(rMeta2, 8, firstSheet.getStartTime(), planTimeStyle);
+            setCell(rMeta2, idxAmount - 2, "Начало рейса:", planLabelBorderStyle);
+            setCell(rMeta2, idxAmount - 1, firstSheet.getStartTime(), planTimeStyle);
+            setCell(rMeta2, idxAmount, firstSheet.getStartTime(), planTimeStyle);
 
             Row rMeta3 = sheet.createRow(titleRowIdx + 4);
-            rMeta3.setHeightInPoints(14);
+            rMeta3.setHeightInPoints(metaRowHeight);
             setCell(rMeta3, 0, "Склады погрузки:", metaLabelStyle);
             sheet.addMergedRegion(new CellRangeAddress(titleRowIdx + 4, titleRowIdx + 4, 0, 1));
             setCell(rMeta3, 2, sheets.size() > 1 ? "Основной, Розница" : "Основной", metaValueStyle);
-            setCell(rMeta3, 6, "Окончание рейса:", planLabelBorderStyle);
-            setCell(rMeta3, 7, firstSheet.getEndTime(), planTimeStyle);
-            setCell(rMeta3, 8, firstSheet.getEndTime(), planTimeStyle);
+            setCell(rMeta3, idxAmount - 2, "Окончание рейса:", planLabelBorderStyle);
+            setCell(rMeta3, idxAmount - 1, firstSheet.getEndTime(), planTimeStyle);
+            setCell(rMeta3, idxAmount, firstSheet.getEndTime(), planTimeStyle);
+
 
             sheet.createRow(titleRowIdx + 5).setHeightInPoints(6);
 
@@ -177,20 +258,31 @@ public class RouteMergerService {
             sheet.setRepeatingRows(CellRangeAddress.valueOf(excelHeaderRowNum + ":" + excelHeaderRowNum));
 
             Row headerRow = sheet.createRow(tableStartRow);
-            headerRow.setHeightInPoints(26);
-            String[] headers = {
-                    "№", "Адрес", "Дополнительная информация", "Получатель",
-                    "Менеджер", "Прим", "Распоряжения", "Согл-ие", "Сумма"
-            };
-            for (int i = 0; i < headers.length; i++) {
-                setCell(headerRow, i, headers[i], headerStyle);
+            headerRow.setHeightInPoints(tableFontSize * 2.5f);
+            for (int i = 0; i < headerList.size(); i++) {
+                setCell(headerRow, i, headerList.get(i), headerStyle);
             }
 
-            int[] colWidths = {1400, 14500, 14000, 11000, 5800, 2800, 12500, 4200, 5800};
-            for (int i = 0; i < colWidths.length; i++) {
-                sheet.setColumnWidth(i, colWidths[i]);
-            }
+            int wOrder = 5200;
+            int wManager = Math.min(5400, Math.max(4200, maxManagerLen * 320 + 600));
+            int wAgreement = Math.min(4500, Math.max(3500, maxAgreementLen * 320 + 600));
+            int freedWidth = (9600 - wOrder) - (wManager - 4800) - (wAgreement - 3500) + (showNoteCol ? 0 : 2200);
 
+            int wAddr = 10800 + (int) (freedWidth * 0.42);
+            int wInfo = 11200 + (int) (freedWidth * 0.38);
+            int wRecip = 8600 + (int) (freedWidth * 0.20);
+            double fontScale = tableFontSize / 11.0;
+
+            sheet.setColumnWidth(0, 1250);
+            sheet.setColumnWidth(1, wAddr);
+            sheet.setColumnWidth(2, wInfo);
+            sheet.setColumnWidth(3, wRecip);
+            sheet.setColumnWidth(idxManager, wManager);
+            if (showNoteCol) sheet.setColumnWidth(idxNote, 2200);
+            sheet.setColumnWidth(idxOrder, wOrder);
+            sheet.setColumnWidth(idxAgreement, wAgreement);
+            sheet.setColumnWidth(idxAmount, (int) (6200 * fontScale));
+            sheet.setColumnWidth(idxCheck, 1250);
             int currentRowIdx = tableStartRow + 1;
             int pointNumber = 1;
 
@@ -210,24 +302,46 @@ public class RouteMergerService {
                         c0.setCellValue(pointNumber);
                         c1.setCellValue(point.getAddress());
                     }
-                    c0.setCellStyle(cellCenterStyle);
+                    c0.setCellStyle(pointNumStyle);
                     c1.setCellStyle(cellLeftStyle);
 
-                    setCell(row, 2, item.getAdditionalInfo(), cellLeftStyle);
+                    String rawInfo = item.getAdditionalInfo() != null ? item.getAdditionalInfo() : "";
+                    String rawOrder = stripDocPrefix ? stripDocWords(item.getOrderNumber()) : item.getOrderNumber();
+                    String orderText = formatOrdersColumn(rawOrder);
+                    String checkBoxesText = buildCheckBoxesForOrder(orderText);
+
+                    String addInfoText = stripDocPrefix ? stripDocWords(rawInfo) : rawInfo;
+                    addInfoText = stripDuplicateOrderPrefix(addInfoText, orderText);
+
+                    setHighlightedCell(row, 2, addInfoText, cellLeftStyle, regularTableFont, boldTableFont,
+                            "(?iu)(?:оплат[аы]?\\s+по\\s+факту|без\\s+денег|довоз|встретит[^\\n\\r]*)");
                     setCell(row, 3, item.getRecipient(), cellLeftStyle);
-                    setCell(row, 4, item.getManager(), cellLeftStyle);
-                    setCell(row, 5, item.getNote(), cellLeftStyle);
-                    setOrderCellWithBoldNumber(row, 6, item.getOrderNumber(), cellLeftStyle, regularOrderFont, boldOrderFont);
-                    setCell(row, 7, item.getAgreement(), cellCenterStyle);
+                    setCell(row, idxManager, item.getManager(), cellLeftStyle);
+                    if (showNoteCol) setCell(row, idxNote, item.getNote(), cellLeftStyle);
+                    setHighlightedCell(row, idxOrder, orderText, cellCenterStyle, regularTableFont, boldTableFont,
+                            "[А-Яа-яA-Za-z]{1,6}-\\d+");
+                    setCell(row, idxAgreement, item.getAgreement(), cellCenterStyle);
 
-                    Cell c8 = row.createCell(8);
+                    Cell cAmount = row.createCell(idxAmount);
                     if (item.getAmount() > 0) {
-                        c8.setCellValue(item.getAmount());
+                        cAmount.setCellValue(item.getAmount());
                         calculatedTotalSum += item.getAmount();
+                        if (rawInfo.toLowerCase().matches("(?s).*оплат[аы]?\\s+по\\s+факту.*")) {
+                            cashOnDeliverySum += item.getAmount();
+                        }
                     }
-                    c8.setCellStyle(amountStyle);
+                    cAmount.setCellStyle(amountStyle);
+                    setCell(row, idxCheck, checkBoxesText, checkBoxStyle);
 
-                    row.setHeightInPoints(calculateCompactRowHeight(point.getAddress(), items.size(), item));
+                    String shortOrd = orderText.replace("\n", ", ");
+                    rowAuditLines.add(String.format(Locale.forLanguageTag("ru-RU"),
+                            "Точка №%d (строка Excel %d) | Заказ: %s | Сумма: %,.2f ₽",
+                            pointNumber, currentRowIdx + 1, shortOrd.isEmpty() ? "без номера" : shortOrd, item.getAmount()));
+
+                    row.setHeightInPoints(calculateCompactRowHeight(
+                            point.getAddress(), items.size(), addInfoText, item.getRecipient(), orderText,
+                            wAddr, wInfo, wRecip, wOrder, tableFontSize, density
+                    ));
                     currentRowIdx++;
                 }
 
@@ -245,32 +359,45 @@ public class RouteMergerService {
                             parentRow--;
                         }
                         if (idx == items.size() - 1 || !"MERGED_SUB".equals(items.get(idx + 1).getDisplayAmount())) {
-                            for (int col : new int[]{2, 3, 4, 5, 6, 7}) {
+                            for (int col = 2; col < idxAmount; col++) {
                                 sheet.addMergedRegion(new CellRangeAddress(parentRow, subRow, col, col));
                             }
+                            sheet.addMergedRegion(new CellRangeAddress(parentRow, subRow, idxCheck, idxCheck));
                         }
                     }
                 }
                 pointNumber++;
             }
-
             if (currentRowIdx > tableStartRow + 1) {
-                CellRangeAddress tableBox = new CellRangeAddress(tableStartRow, currentRowIdx - 1, 0, 8);
+                CellRangeAddress tableBox = new CellRangeAddress(tableStartRow, currentRowIdx - 1, 0, lastColIdx);
                 RegionUtil.setBorderTop(BorderStyle.MEDIUM, tableBox, sheet);
                 RegionUtil.setBorderBottom(BorderStyle.MEDIUM, tableBox, sheet);
                 RegionUtil.setBorderLeft(BorderStyle.MEDIUM, tableBox, sheet);
                 RegionUtil.setBorderRight(BorderStyle.MEDIUM, tableBox, sheet);
             }
 
+            String amountColLetter = CellReference.convertNumToColString(idxAmount);
             Row totalRow = sheet.createRow(currentRowIdx);
-            totalRow.setHeightInPoints(22);
-            setCell(totalRow, 7, "Итого:", totalLabelStyle);
+            totalRow.setHeightInPoints(tableFontSize * 2.2f);
 
-            Cell totalValCell = totalRow.createCell(8);
+            // Ставим сумму наличных к сдаче прямо рядом слева от слова "Итого:"
+            if (cashOnDeliverySum > 0.01) {
+                String codFormatted = String.format(Locale.forLanguageTag("ru-RU"), "Налом (по факту): %,.2f ₽   |", cashOnDeliverySum);
+                int codStartCol = Math.max(2, idxAmount - 3);
+                int codEndCol = idxAmount - 2;
+                setCell(totalRow, codStartCol, codFormatted, codInlineStyle);
+                if (codEndCol > codStartCol) {
+                    sheet.addMergedRegion(new CellRangeAddress(currentRowIdx, currentRowIdx, codStartCol, codEndCol));
+                }
+            }
+
+            setCell(totalRow, idxAmount - 1, "Итого:", totalLabelStyle);
+
+            Cell totalValCell = totalRow.createCell(idxAmount);
             int firstDataRowExcel = tableStartRow + 2;
             int lastDataRowExcel = currentRowIdx;
             if (lastDataRowExcel >= firstDataRowExcel) {
-                totalValCell.setCellFormula("SUM(I" + firstDataRowExcel + ":I" + lastDataRowExcel + ")");
+                totalValCell.setCellFormula("SUM(" + amountColLetter + firstDataRowExcel + ":" + amountColLetter + lastDataRowExcel + ")");
             } else {
                 totalValCell.setCellValue(0.0);
             }
@@ -280,23 +407,73 @@ public class RouteMergerService {
             evaluator.evaluateAll();
             workbook.setForceFormulaRecalculation(true);
 
-            float totalSheetHeight = 0f;
+            int totalSheetWidth = 0;
+            for (int c = 0; c <= lastColIdx; c++) {
+                totalSheetWidth += sheet.getColumnWidth(c);
+            }
+            int fitScale = Math.min(100, Math.max(45, (int) Math.floor(37500.0 * 100.0 / totalSheetWidth)));
+
+            float totalHeightPt = 0f;
             for (int r = 0; r <= currentRowIdx; r++) {
                 Row rowObj = sheet.getRow(r);
-                if (rowObj != null) {
-                    totalSheetHeight += rowObj.getHeightInPoints();
-                }
+                if (rowObj != null) totalHeightPt += rowObj.getHeightInPoints();
             }
-            sheet.getPrintSetup().setFitHeight((short) (totalSheetHeight <= 720f ? 1 : 0));
+            float page1CapacityPt = 560f * (100f / fitScale);
+            float overflowRatio = (totalHeightPt - page1CapacityPt) / page1CapacityPt;
+            boolean slightlyOverOnePage = (overflowRatio > 0.0f && overflowRatio <= 0.14f);
+
+            if (fitToOnePage) {
+                sheet.setFitToPage(true);
+                sheet.getPrintSetup().setFitWidth((short) 1);
+                sheet.getPrintSetup().setFitHeight((short) 1);
+            } else {
+                sheet.setFitToPage(false);
+                sheet.getPrintSetup().setScale((short) fitScale);
+            }
 
             try (FileOutputStream fos = new FileOutputStream(outputFile)) {
                 workbook.write(fos);
             }
+            return new MergeResult(calculatedTotalSum, cashOnDeliverySum, slightlyOverOnePage, yandexMapUrl, rowAuditLines);
         }
-        return calculatedTotalSum;
+    }
+    private String stripDuplicateOrderPrefix(String addInfo, String formattedOrder) {
+        if (addInfo == null || addInfo.isEmpty() || formattedOrder == null || formattedOrder.isEmpty()) return addInfo;
+        if (!formattedOrder.contains("\n")) {
+            String singleOrder = formattedOrder.trim();
+            String cleaned = addInfo.replaceFirst("(?iu)^" + Pattern.quote(singleOrder) + "\\s*(?:от\\s+\\d{2}\\.\\d{2}\\.\\d{2,4})?\\s*:?\\s*", "");
+            return cleaned.trim();
+        }
+        return addInfo;
     }
 
-    private void setOrderCellWithBoldNumber(Row row, int col, String text, CellStyle style, Font regularFont, Font boldFont) {
+    private String formatOrdersColumn(String text) {
+        if (text == null || text.isEmpty()) return "";
+        return text.replaceAll(",\\s*(?=[А-Яа-яA-Za-z]{1,6}-\\d+)", "\n").trim();
+    }
+
+    private String buildCheckBoxesForOrder(String formattedOrderText) {
+        if (formattedOrderText == null || formattedOrderText.isEmpty()) return "☐";
+        Matcher m = Pattern.compile("[А-Яа-яA-Za-z]{1,6}-\\d+").matcher(formattedOrderText);
+        int count = 0;
+        while (m.find()) count++;
+        if (count <= 1) return "☐";
+        List<String> boxes = new ArrayList<>();
+        for (int i = 0; i < count; i++) boxes.add("☐");
+        return String.join("\n", boxes);
+    }
+
+    private String stripDocWords(String text) {
+        if (text == null || text.isEmpty()) return "";
+        return text
+                .replaceAll("(?iu)реализаци[яиюей]\\s+товаров\\s+и\\s+услуг\\s*:?\\s*", "")
+                .replaceAll("(?iu)заказ[ауе]?\\s+клиента\\s*:?\\s*", "")
+                .replaceAll("[ \\t]{2,}", " ")
+                .replaceAll("(?m)^\\s+", "")
+                .trim();
+    }
+
+    private void setHighlightedCell(Row row, int col, String text, CellStyle style, Font regularFont, Font boldFont, String regex) {
         Cell cell = row.createCell(col);
         cell.setCellStyle(style);
         if (text == null || text.isEmpty()) {
@@ -305,14 +482,14 @@ public class RouteMergerService {
         }
         XSSFRichTextString richText = new XSSFRichTextString(text);
         richText.applyFont(regularFont);
-        Matcher m = Pattern.compile("[А-Яа-яA-Za-z]{1,6}-\\d+").matcher(text);
+        Matcher m = Pattern.compile(regex).matcher(text);
         while (m.find()) {
             richText.applyFont(m.start(), m.end(), boldFont);
         }
         cell.setCellValue(richText);
     }
 
-    private void copyBarcodeFromSource(File sourceFile, Workbook targetWb, Sheet targetSheet, int startRow) {
+    private void copyBarcodeFromSource(File sourceFile, Workbook targetWb, Sheet targetSheet, int startRow, int col1, int col2) {
         if (sourceFile == null || !sourceFile.exists()) return;
         try (FileInputStream fis = new FileInputStream(sourceFile);
              Workbook srcWb = WorkbookFactory.create(fis)) {
@@ -323,9 +500,9 @@ public class RouteMergerService {
                 CreationHelper helper = targetWb.getCreationHelper();
                 Drawing<?> drawing = targetSheet.createDrawingPatriarch();
                 ClientAnchor anchor = helper.createClientAnchor();
-                anchor.setCol1(6);
+                anchor.setCol1(col1);
                 anchor.setRow1(startRow);
-                anchor.setCol2(9);
+                anchor.setCol2(col2);
                 anchor.setRow2(startRow + 3);
                 drawing.createPicture(anchor, picIdx);
             }
@@ -333,24 +510,35 @@ public class RouteMergerService {
         }
     }
 
-    private float calculateCompactRowHeight(String address, int totalItemsInPoint, DeliveryItem item) {
-        int linesAddInfoTotal = countLines(item.getAdditionalInfo(), 43);
+    private float calculateCompactRowHeight(String address, int totalItemsInPoint,
+                                            String addInfoText, String recipientText, String orderText,
+                                            int wAddr, int wInfo, int wRecip, int wOrder,
+                                            int fontSize, String density) {
+        double scale = 11.0 / fontSize;
+        int charsAddr = (int) ((wAddr / 348.0) * scale);
+        int charsInfo = (int) ((wInfo / 350.0) * scale);
+        int charsRecip = (int) ((wRecip / 358.0) * scale);
+        int charsOrder = (int) ((wOrder / 355.0) * scale);
+
+        int linesAddInfoTotal = countLines(addInfoText, charsInfo);
         int linesAddInfoPerRow = Math.max(1, (int) Math.ceil((double) linesAddInfoTotal / totalItemsInPoint));
-        int linesAddrTotal = countLines(address, 45);
+        int linesAddrTotal = countLines(address, charsAddr);
         int linesAddrPerRow = Math.max(1, (int) Math.ceil((double) linesAddrTotal / totalItemsInPoint));
-        int linesRecip = countLines(item.getRecipient(), 34);
-        int linesOrder = countLines(item.getOrderNumber(), 38);
+        int linesRecip = countLines(recipientText, charsRecip);
+        int linesOrder = countLines(orderText, charsOrder);
 
         int maxLines = Math.max(1, Math.max(linesAddInfoPerRow, Math.max(linesAddrPerRow, Math.max(linesRecip, linesOrder))));
-        return maxLines * 14.8f + 6.0f;
+        float extraAir = "Компактно".equals(density) ? 5.0f : ("Просторно".equals(density) ? 14.0f : 9.5f);
+        return maxLines * (fontSize * 1.38f) + extraAir;
     }
 
     private int countLines(String text, int charsPerLine) {
         if (text == null || text.isEmpty()) return 1;
+        int safeChars = Math.max(12, charsPerLine);
         String[] paragraphs = text.split("\\n");
         int totalLines = 0;
         for (String p : paragraphs) {
-            totalLines += Math.max(1, (int) Math.ceil((double) p.length() / charsPerLine));
+            totalLines += Math.max(1, (int) Math.ceil((double) p.length() / safeChars));
         }
         return totalLines;
     }
@@ -380,7 +568,8 @@ public class RouteMergerService {
         }
     }
 
-    private CellStyle createStyle(Workbook wb, int fontSize, boolean bold, HorizontalAlignment align, boolean border, boolean wrap) {
+    private CellStyle createStyle(Workbook wb, int fontSize, boolean bold, HorizontalAlignment align,
+                                  boolean border, boolean wrap, int indent) {
         CellStyle style = wb.createCellStyle();
         Font font = wb.createFont();
         font.setFontName(FONT_NAME);
@@ -393,6 +582,9 @@ public class RouteMergerService {
         style.setAlignment(align);
         style.setVerticalAlignment(VerticalAlignment.CENTER);
         style.setWrapText(wrap);
+        if (indent > 0 && align == HorizontalAlignment.LEFT) {
+            style.setIndention((short) indent);
+        }
         if (border) {
             style.setBorderTop(BorderStyle.THIN);
             style.setBorderBottom(BorderStyle.THIN);
